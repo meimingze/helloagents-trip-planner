@@ -6,7 +6,11 @@
         ← {{ historyId ? '行程历史' : '返回首页' }}
       </a-button>
       <a-space v-if="tripPlan" size="middle">
-        <a-button v-if="!editMode" @click="toggleEditMode" type="default">
+        <a-button v-if="!editMode && canCompleteRecommendations" type="primary" :loading="completingPlaces" @click="completePlaces">
+          补齐具体餐厅和酒店
+        </a-button>
+        <a-button v-if="!editMode" :disabled="completingPlaces" @click="regenerate">调整预算与偏好</a-button>
+        <a-button v-if="!editMode" :disabled="completingPlaces" @click="toggleEditMode" type="default">
           ✏️ 编辑行程
         </a-button>
         <a-button v-else @click="saveChanges" type="primary" :loading="saving">
@@ -40,7 +44,13 @@
         <section id="overview" class="trip-heading">
           <div><p class="eyebrow">YOUR NEXT JOURNEY · 专属旅行计划</p>
             <h1>{{ tripPlan.city }}，出发吧</h1>
-            <p class="trip-date">{{ tripPlan.start_date }} — {{ tripPlan.end_date }}</p>
+            <p class="trip-date">
+              {{ tripPlan.start_date }} — {{ tripPlan.end_date }}
+              <template v-if="tripPlan.planning_request"> · {{ tripPlan.planning_request.party_size ?? 1 }} 人</template>
+            </p>
+            <a-space v-if="tripPlan.planning_request?.preferences.length" wrap size="small" aria-label="所选兴趣">
+              <a-tag v-for="preference in tripPlan.planning_request.preferences" :key="preference" color="green">{{ preference }}</a-tag>
+            </a-space>
           </div>
           <nav class="section-links" aria-label="行程导航">
             <a href="#days" @click.prevent="scrollToSection({ key: 'days' })">每日行程</a>
@@ -52,7 +62,7 @@
           <div><span>旅行天数</span><strong>{{ tripPlan.days.length }}<small> 天</small></strong></div>
           <div><span>计划景点</span><strong>{{ attractionCount }}<small> 处</small></strong></div>
           <div><span>交通方式</span><strong class="transport-stat">{{ tripPlan.days[0]?.transportation || '自由安排' }}</strong></div>
-          <div><span>预估总预算</span><strong>{{ tripPlan.budget ? `¥${tripPlan.budget.total.toLocaleString()}` : '待估算' }}</strong></div>
+          <div><span>{{ tripPlan.budget?.complete === false ? '已知费用' : '预计费用' }}</span><strong>{{ tripPlan.budget ? `¥${tripPlan.budget.total.toLocaleString()}` : '待估算' }}</strong></div>
         </section>
         <div class="trip-workspace">
           <div class="itinerary-column">
@@ -152,6 +162,9 @@
 
                       <!-- 查看模式 -->
                       <div v-else>
+                        <a-space v-if="item.matched_preferences?.length" wrap size="small" aria-label="匹配兴趣">
+                          <a-tag v-for="preference in item.matched_preferences" :key="preference" color="green">{{ preference }}</a-tag>
+                        </a-space>
                         <p><strong>地址:</strong> {{ item.address }}</p>
                         <p><strong>游览时长:</strong> {{ item.visit_duration }}分钟</p>
                         <details class="attraction-details"><summary>景点介绍</summary><p>{{ item.description }}</p></details>
@@ -164,32 +177,48 @@
               </a-list>
 
               <!-- 酒店推荐 -->
-              <a-divider v-if="day.hotel" orientation="left">🏨 住宿推荐</a-divider>
-              <a-card v-if="day.hotel" size="small" class="hotel-card">
+              <a-divider v-if="index < tripPlan.days.length - 1 || day.hotel" orientation="left">🏨 住宿推荐</a-divider>
+              <a-card v-if="day.hotel && day.hotel.name !== '住宿预算预留'" size="small" class="hotel-card">
                 <template #title>
                   <span class="hotel-title">{{ day.hotel.name }}</span>
                 </template>
                 <a-descriptions :column="2" size="small">
-                  <a-descriptions-item label="地址">{{ day.hotel.address }}</a-descriptions-item>
-                  <a-descriptions-item label="类型">{{ day.hotel.type }}</a-descriptions-item>
-                  <a-descriptions-item label="价格范围">{{ day.hotel.price_range }}</a-descriptions-item>
-                  <a-descriptions-item label="评分">{{ day.hotel.rating }}⭐</a-descriptions-item>
-                  <a-descriptions-item label="距离" :span="2">{{ day.hotel.distance }}</a-descriptions-item>
+                  <a-descriptions-item v-if="day.hotel.address" label="地址">{{ day.hotel.address }}</a-descriptions-item>
+                  <a-descriptions-item v-if="day.hotel.type" label="类型">{{ day.hotel.type }}</a-descriptions-item>
+                  <a-descriptions-item v-if="day.hotel.price_range" label="价格范围">{{ day.hotel.price_range }}</a-descriptions-item>
+                  <a-descriptions-item v-else-if="day.hotel.estimated_cost != null" label="每间每晚参考">¥{{ day.hotel.estimated_cost }}</a-descriptions-item>
+                  <a-descriptions-item v-if="day.hotel.rating" label="评分">{{ day.hotel.rating }}⭐</a-descriptions-item>
+                  <a-descriptions-item v-if="day.hotel.distance" label="距离" :span="2">{{ day.hotel.distance }}</a-descriptions-item>
+                  <a-descriptions-item v-if="placeLink(day.hotel)" label="地图">
+                    <a :href="placeLink(day.hotel)" target="_blank" rel="noopener noreferrer">在高德查看酒店</a>
+                  </a-descriptions-item>
                 </a-descriptions>
               </a-card>
+              <a-alert
+                v-else-if="index < tripPlan.days.length - 1"
+                type="info"
+                show-icon
+                :message="`可在 ${day.attractions[day.attractions.length - 1]?.name || tripPlan.city} 周边查找${tripPlan.planning_request?.accommodation || '酒店'}`"
+              />
+              <p v-if="(index < tripPlan.days.length - 1 || day.hotel) && (tripPlan.planning_request?.transportation || day.transportation).includes('自驾')"
+                class="service-note">订房前请向酒店确认停车位、停车费及进出时间。</p>
 
               <!-- 餐饮安排 -->
               <a-divider orientation="left">🍽️ 餐饮安排</a-divider>
-              <a-descriptions :column="1" bordered size="small">
+              <a-descriptions v-if="day.meals.length" :column="1" bordered size="small">
                 <a-descriptions-item
                   v-for="meal in day.meals"
-                  :key="meal.type"
+                  :key="`${meal.type}-${meal.name}`"
                   :label="getMealLabel(meal.type)"
                 >
                   {{ meal.name }}
+                  <span v-if="meal.address"> · {{ meal.address }}</span>
+                  <span v-if="meal.estimated_cost != null"> · 约 ¥{{ meal.estimated_cost }}/人</span>
                   <span v-if="meal.description"> - {{ meal.description }}</span>
+                  <a v-if="placeLink(meal)" class="place-link" :href="placeLink(meal)" target="_blank" rel="noopener noreferrer">在高德查看餐厅</a>
                 </a-descriptions-item>
               </a-descriptions>
+              <a-alert v-else type="info" show-icon message="此行程缺少具体餐饮建议，可在景点周边找餐馆，或调整条件重新生成。" />
             </a-tab-pane>
           </a-tabs>
         </a-card>
@@ -209,11 +238,19 @@
                 </div>
               </div>
             </a-card>
-            <p class="map-caption">切换日期查看当天路线 · 点击景点卡片可定位</p>
+            <p class="map-caption">图中连线显示游览顺序。点击景点卡片可定位。</p>
+            <ul v-if="dailyRoutes.length" class="route-links" aria-label="当天分段路线">
+              <li v-for="(segment, index) in dailyRoutes" :key="index">
+                <a :href="segment.href" target="_blank" rel="noopener noreferrer">在高德查看 {{ segment.name }} 的路线</a>
+              </li>
+            </ul>
           </aside>
         </div>
         <div class="trip-extras">
 <a-card id="budget" v-if="tripPlan.budget" title="💰 预算明细" :bordered="false" class="budget-card">
+              <p v-if="tripPlan.planning_request" class="budget-note">全团 {{ tripPlan.planning_request.party_size ?? 1 }} 人。住宿按每间最多 2 人、按过夜天数估算，交通费用为市内交通。</p>
+              <p v-if="tripPlan.reference_estimates" class="budget-note">部分费用采用学生出游参考金额，实际价格以景区或商家为准。</p>
+              <p v-if="tripPlan.budget.complete === false" class="budget-note">部分费用待估算，下方金额仅汇总已知费用。</p>
               <div class="budget-grid">
                 <div class="budget-item">
                   <div class="budget-label">景点门票</div>
@@ -233,8 +270,16 @@
                 </div>
               </div>
               <div class="budget-total">
-                <span class="total-label">预估总费用</span>
+                <span class="total-label">{{ budgetTotalLabel }}</span>
                 <span class="total-value">¥{{ tripPlan.budget.total }}</span>
+              </div>
+              <div v-if="budgetLimit != null" class="budget-limit">
+                <span>全团预算上限 ¥{{ budgetLimit.toLocaleString() }}</span>
+                <a-tag v-if="tripPlan.budget.total > budgetLimit" color="red">
+                  {{ tripPlan.budget.complete === false ? '已知费用超预算' : '超出预算' }} ¥{{ (tripPlan.budget.total - budgetLimit).toLocaleString() }}
+                </a-tag>
+                <a-tag v-else-if="tripPlan.budget.complete === false" color="orange">待确认是否超预算</a-tag>
+                <a-tag v-else color="green">预算内 · 余 ¥{{ (budgetLimit - tripPlan.budget.total).toLocaleString() }}</a-tag>
               </div>
             </a-card>
           <a-card id="suggestions" title="💡 出行建议" :bordered="false" class="suggestions-card">
@@ -311,9 +356,11 @@ import { DownOutlined } from '@ant-design/icons-vue'
 import AMapLoader from '@amap/amap-jsapi-loader'
 import html2canvas from 'html2canvas'
 import jsPDF from 'jspdf'
-import type { TripPlan } from '@/types'
+import type { Location, TripPlan } from '@/types'
 import apiClient, { apiError } from '@/services/api'
 import { account } from '@/services/accounts'
+import { recalculateTripBudget } from '@/services/tripBudget'
+import { setTripDraft } from '@/services/tripDraft'
 
 const router = useRouter()
 const route = useRoute()
@@ -323,12 +370,65 @@ const loadingPlan = ref(false)
 const loadError = ref('')
 const needsLogin = ref(false)
 const saving = ref(false)
+const completingPlaces = ref(false)
 const editMode = ref(false)
 const originalPlan = ref<TripPlan | null>(null)
 const attractionPhotos = ref<Record<string, string>>({})
 const selectedDay = ref(0)
 const suggestionsExpanded = ref(false)
 const attractionCount = computed(() => tripPlan.value?.days.reduce((total, day) => total + day.attractions.length, 0) ?? 0)
+const budgetLimit = computed(() => tripPlan.value?.planning_request?.budget_limit)
+const budgetTotalLabel = computed(() => {
+  if (tripPlan.value?.budget?.complete === false) return '已知费用小计'
+  return tripPlan.value?.planning_request ? '全团预计总费用' : '预估总费用'
+})
+const selectedAttractions = computed(() => tripPlan.value?.days[selectedDay.value]?.attractions ?? [])
+const mealKinds = ['breakfast', 'lunch', 'dinner']
+const snackOnly = /咖啡|奶茶|冷饮|甜品|茶艺|酒吧|糕饼/u
+const canCompleteRecommendations = computed(() => {
+  const plan = tripPlan.value
+  if (!historyId || !plan?.planning_request) return false
+  return plan.days.some((day, index) =>
+    (index < plan.days.length - 1 && (!day.hotel || !placeLink(day.hotel))) ||
+    mealKinds.some(kind => !day.meals.some(meal =>
+      meal.type === kind && placeLink(meal) && (kind === 'breakfast' || !snackOnly.test(meal.name))
+    ))
+  )
+})
+
+function validLocation(location?: Location | null): location is Location {
+  return !!location && Number.isFinite(location.longitude) && Number.isFinite(location.latitude) &&
+    Math.abs(location.longitude) <= 180 && Math.abs(location.latitude) <= 90 &&
+    (location.longitude !== 0 || location.latitude !== 0)
+}
+
+function placeLink(place: { name: string; location?: Location | null; poi_id?: string | null }) {
+  const params = new URLSearchParams({ src: 'helloagents-trip-planner' })
+  if (place.poi_id) {
+    params.set('poiid', place.poi_id)
+  } else if (validLocation(place.location)) {
+    params.set('position', `${place.location.longitude},${place.location.latitude}`)
+    params.set('name', place.name)
+  } else {
+    return undefined
+  }
+  return `https://uri.amap.com/marker?${params}`
+}
+
+const dailyRoutes = computed(() => {
+  const mode = tripPlan.value?.planning_request?.transportation ?? tripPlan.value?.days[selectedDay.value]?.transportation
+  const routeMode = mode === '自驾' ? 'car' : mode === '公共交通' ? 'bus' : 'walk'
+  return selectedAttractions.value.slice(1).flatMap((destination, index) => {
+    const origin = selectedAttractions.value[index]
+    if (!validLocation(origin.location) || !validLocation(destination.location)) return []
+    const params = new URLSearchParams({
+      from: `${origin.location.longitude},${origin.location.latitude}`,
+      to: `${destination.location.longitude},${destination.location.latitude}`,
+      mode: routeMode
+    })
+    return [{ href: `https://uri.amap.com/navigation?${params}`, name: `${origin.name} → ${destination.name}` }]
+  })
+})
 let mapSdk: any = null
 const attractionMarkers = new Map<string, any>()
 let map: any = null
@@ -376,6 +476,35 @@ const goBack = () => {
   router.push(historyId ? '/history' : '/')
 }
 
+async function completePlaces() {
+  if (!historyId || completingPlaces.value) return
+  completingPlaces.value = true
+  try {
+    const { data } = await apiClient.post<TripPlan>(`/api/history/${historyId}/recommendations`, undefined, { timeout: 40000 })
+    if (mounted) {
+      tripPlan.value = data
+      if (canCompleteRecommendations.value) message.info('已补齐查到的店名，其余安排待确认')
+      else message.success('已更新餐厅和酒店推荐')
+    }
+  } catch (error) {
+    if (mounted) message.error(apiError(error, '暂时无法补齐餐厅和酒店，请稍后重试'))
+  } finally {
+    completingPlaces.value = false
+  }
+}
+
+function regenerate() {
+  if (!tripPlan.value) return
+  const plan = tripPlan.value
+  setTripDraft(plan.planning_request ?? {
+    city: plan.city, start_date: plan.start_date, end_date: plan.end_date, travel_days: plan.days.length,
+    transportation: plan.days[0]?.transportation || '公共交通',
+    accommodation: plan.days[0]?.accommodation || '经济型酒店',
+    preferences: [], free_text_input: ''
+  })
+  void router.push({ name: 'Home', hash: '#trip-planner' })
+}
+
 // 滚动到指定区域
 const scrollToSection = ({ key }: { key: string }) => {
   const element = document.getElementById(key)
@@ -411,15 +540,6 @@ const saveChanges = async () => {
   if (!mounted) return
   editMode.value = false
   message.success('修改已保存')
-
-  // 重新初始化地图以反映更改
-  if (map) {
-    map.destroy()
-    map = null
-  }
-  nextTick(() => {
-    initMap()
-  })
 }
 
 // 取消编辑
@@ -442,6 +562,7 @@ const deleteAttraction = (dayIndex: number, attrIndex: number) => {
   }
 
   day.attractions.splice(attrIndex, 1)
+  recalculateTripBudget(tripPlan.value)
   message.success('景点已删除')
 }
 
@@ -894,7 +1015,7 @@ const addAttractionMarkers = (AMap: any) => {
   tripPlan.value.days.forEach((day, dayIndex) => {
     if (dayIndex !== selectedDay.value) return
     day.attractions.forEach((attraction, attrIndex) => {
-      if (attraction.location && attraction.location.longitude && attraction.location.latitude) {
+      if (validLocation(attraction.location)) {
         allAttractions.push({
           ...attraction,
           dayIndex,
@@ -959,7 +1080,7 @@ const addAttractionMarkers = (AMap: any) => {
   drawRoutes(AMap, allAttractions)
 }
 
-watch(selectedDay, () => {
+watch(() => selectedAttractions.value.slice(), () => {
   if (map && mapSdk) addAttractionMarkers(mapSdk)
 })
 
@@ -1261,6 +1382,11 @@ const drawRoutes = (AMap: any, attractions: any[]) => {
 .budget-card {
   height: fit-content;
 }
+.budget-note { margin: 0 0 12px; color: #59625c; }
+.service-note { margin: 10px 0 0; color: #59625c; }
+.place-link { display: inline-block; margin-left: 8px; }
+.budget-limit { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 12px; }
+.route-links { display: grid; gap: 6px; padding-left: 18px; overflow-wrap: anywhere; }
 
 .budget-grid {
   display: grid;

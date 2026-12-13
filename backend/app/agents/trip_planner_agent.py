@@ -1,12 +1,30 @@
 """多智能体旅行规划系统"""
 
 import json
-from typing import Dict, Any, List
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
+from itertools import zip_longest
+from math import ceil
+
 from hello_agents import SimpleAgent
 from hello_agents.tools import MCPTool
 from ..services.llm_service import get_llm
-from ..models.schemas import TripRequest, TripPlan, DayPlan, Attraction, Meal, WeatherInfo, Location, Hotel
+from ..models.schemas import TripRequest, TripPlan, DayPlan, Attraction
 from ..config import get_settings
+from ..services.trip_budget import recalculate_trip_budget
+from ..services.trip_estimates import fill_reference_estimates, reference_costs, ticket_allowance
+from ..services.trip_places import (
+    POI_PAGE_SIZE, complete_lodging_and_meals, has_hotel, has_meal, preserve_recommendations, search_city_pois,
+)
+
+INTEREST_SEARCH = {
+    "历史文化": "博物馆",
+    "自然风光": "风景区",
+    "美食": "美食街",
+    "购物": "步行街",
+    "艺术": "美术馆",
+    "休闲": "公园",
+}
 
 # ============ Agent提示词 ============
 
@@ -86,6 +104,7 @@ PLANNER_AGENT_PROMPT = """你是行程规划专家。你的任务是根据景点
       "day_index": 0,
       "description": "第1天行程概述",
       "transportation": "交通方式",
+      "transportation_cost": 20,
       "accommodation": "住宿类型",
       "hotel": {
         "name": "酒店名称",
@@ -126,14 +145,7 @@ PLANNER_AGENT_PROMPT = """你是行程规划专家。你的任务是根据景点
       "wind_power": "1-3级"
     }
   ],
-  "overall_suggestions": "总体建议",
-  "budget": {
-    "total_attractions": 180,
-    "total_hotels": 1200,
-    "total_meals": 480,
-    "total_transportation": 200,
-    "total": 2060
-  }
+  "overall_suggestions": "总体建议"
 }
 ```
 
@@ -144,12 +156,13 @@ PLANNER_AGENT_PROMPT = """你是行程规划专家。你的任务是根据景点
 4. 考虑景点之间的距离和游览时间
 5. 每天必须包含早中晚三餐
 6. 提供实用的旅行建议
-7. **必须包含预算信息**:
-   - 景点门票价格(ticket_price)
-   - 餐饮预估费用(estimated_cost)
-   - 酒店预估费用(estimated_cost)
-   - 预算汇总(budget)包含各项总费用
+7. 费用使用整元估算。门票按每人、餐饮按每人每餐、酒店按每间每晚、交通按当日人均市内交通填写。
+8. 免费项目填 0，无法合理估算的项目填 null。只给需要住宿的夜晚推荐酒店，返程当天的 hotel 填 null。
 """
+
+
+class TripPlanningUnavailable(RuntimeError):
+    """无法获得可用的行程景点。"""
 
 
 class MultiAgentTripPlanner:
@@ -261,35 +274,33 @@ class MultiAgentTripPlanner:
             print("📋 步骤4: 生成行程计划...")
             planner_query = self._build_planner_query(request, attraction_response, weather_response, hotel_response)
             planner_response = self.planner_agent.run(planner_query)
-            print(f"行程规划结果: {planner_response[:300]}...\n")
-
             # 解析最终计划
             trip_plan = self._parse_response(planner_response, request)
 
             print(f"{'='*60}")
             print(f"✅ 旅行计划生成完成!")
             print(f"{'='*60}\n")
-
-            return trip_plan
+            trip_plan = self._apply_preferences_and_budget(trip_plan, request)
 
         except Exception as e:
-            print(f"❌ 生成旅行计划失败: {str(e)}")
-            import traceback
-            traceback.print_exc()
-            return self._create_fallback_plan(request)
+            print(f"模型方案不可用，改用景点搜索：{type(e).__name__}")
+            trip_plan = self._create_fallback_plan(request)
+
+        complete_lodging_and_meals(trip_plan, request)
+        fill_reference_estimates(trip_plan, request)
+        recalculate_trip_budget(trip_plan, request)
+        return trip_plan
     
     def _build_attraction_query(self, request: TripRequest) -> str:
-        """构建景点搜索查询 - 直接包含工具调用"""
-        keywords = []
-        if request.preferences:
-            # 只取第一个偏好作为关键词
-            keywords = request.preferences[0]
-        else:
-            keywords = "景点"
-
-        # 直接返回工具调用格式
-        query = f"请使用amap_maps_text_search工具搜索{request.city}的{keywords}相关景点。\n[TOOL_CALL:amap_maps_text_search:keywords={keywords},city={request.city}]"
-        return query
+        """让景点搜索覆盖所有所选兴趣。"""
+        topics = list(dict.fromkeys(INTEREST_SEARCH.get(preference, preference) for preference in request.preferences))
+        keywords = "、".join(topics) or "景点"
+        budget = f"全团预算为 {request.budget_limit} 元。" if request.budget_limit is not None else ""
+        return (
+            f"使用 amap_maps_text_search 工具在{request.city}分别搜索以下主题：{keywords}。"
+            f"{budget} 同时保留有代表性的低收费游览选项。"
+            "每个主题使用独立的关键词查询，给出景点名称、地址、经纬度和主题。"
+        )
 
     def _build_planner_query(self, request: TripRequest, attractions: str, weather: str, hotels: str = "") -> str:
         """构建行程规划查询"""
@@ -299,6 +310,8 @@ class MultiAgentTripPlanner:
 - 城市: {request.city}
 - 日期: {request.start_date} 至 {request.end_date}
 - 天数: {request.travel_days}天
+- 人数: {request.party_size}人
+- 全团预算上限: {f'{request.budget_limit}元' if request.budget_limit is not None else '未指定'}
 - 交通方式: {request.transportation}
 - 住宿: {request.accommodation}
 - 偏好: {', '.join(request.preferences) if request.preferences else '无'}
@@ -315,10 +328,10 @@ class MultiAgentTripPlanner:
 **要求:**
 1. 每天安排2-3个景点
 2. 每天必须包含早中晚三餐
-3. 每天推荐一个具体的酒店(从酒店信息中选择)
-3. 考虑景点之间的距离和交通方式
-4. 返回完整的JSON格式数据
-5. 景点的经纬度坐标要真实准确
+3. 只安排返程前的住宿，按每间最多两人核算，优先选择符合全团预算的方案。
+4. 考虑景点之间的距离和交通方式，交通估算仅包含当地交通。
+5. 返回完整 JSON，使用景点资料中的真实经纬度，不使用示例坐标。
+6. 综合所有已选兴趣，费用较紧时优先安排低收费景点。输出每一天的景点、餐饮、交通和过夜住宿单价。
 """
         if request.free_text_input:
             query += f"\n**额外要求:** {request.free_text_input}"
@@ -360,59 +373,174 @@ class MultiAgentTripPlanner:
             
             # 转换为TripPlan对象
             trip_plan = TripPlan(**data)
-            
+            if len(trip_plan.days) != request.travel_days or any(not day.attractions for day in trip_plan.days):
+                raise ValueError("每日行程缺失")
+            first_day = date.fromisoformat(request.start_date)
+            for index, day in enumerate(trip_plan.days):
+                day.date = (first_day + timedelta(days=index)).isoformat()
+                day.day_index = index
+                if request.transportation == "自驾" and "自驾" not in day.transportation:
+                    day.transportation = request.transportation
+                    day.transportation_cost = None
+            trip_plan.city = request.city
+            trip_plan.start_date = request.start_date
+            trip_plan.end_date = request.end_date
             return trip_plan
-            
-        except Exception as e:
-            print(f"⚠️  解析响应失败: {str(e)}")
-            print(f"   将使用备用方案生成计划")
-            return self._create_fallback_plan(request)
+        except (TypeError, ValueError) as error:
+            raise ValueError("无法解析行程方案") from error
     
-    def _create_fallback_plan(self, request: TripRequest) -> TripPlan:
-        """创建备用计划(当Agent失败时)"""
-        from datetime import datetime, timedelta
-        
-        # 解析日期
-        start_date = datetime.strptime(request.start_date, "%Y-%m-%d")
-        
-        # 创建每日行程
-        days = []
-        for i in range(request.travel_days):
-            current_date = start_date + timedelta(days=i)
-            
-            day_plan = DayPlan(
-                date=current_date.strftime("%Y-%m-%d"),
-                day_index=i,
-                description=f"第{i+1}天行程",
-                transportation=request.transportation,
-                accommodation=request.accommodation,
-                attractions=[
-                    Attraction(
-                        name=f"{request.city}景点{j+1}",
-                        address=f"{request.city}市",
-                        location=Location(longitude=116.4 + i*0.01 + j*0.005, latitude=39.9 + i*0.01 + j*0.005),
-                        visit_duration=120,
-                        description=f"这是{request.city}的著名景点",
-                        category="景点"
-                    )
-                    for j in range(2)
-                ],
-                meals=[
-                    Meal(type="breakfast", name=f"第{i+1}天早餐", description="当地特色早餐"),
-                    Meal(type="lunch", name=f"第{i+1}天午餐", description="午餐推荐"),
-                    Meal(type="dinner", name=f"第{i+1}天晚餐", description="晚餐推荐")
+    def _apply_preferences_and_budget(self, plan: TripPlan, request: TripRequest) -> TripPlan:
+        missing_meals = any(not any(has_meal(meal) for meal in day.meals) for day in plan.days)
+        missing_hotel = any(not has_hotel(day.hotel) for day in plan.days[:-1])
+        preferred = self._search_preferences(request)
+        current_matches = self._label_preferences(plan, preferred)
+        missing_interests = any(spots and preference not in current_matches for preference, spots in preferred.items())
+        fill_reference_estimates(plan, request)
+        recalculate_trip_budget(plan, request)
+        over_budget = request.budget_limit is not None and plan.budget.total > request.budget_limit
+        incomplete_plan = missing_meals or missing_hotel
+        if not incomplete_plan and not missing_interests and not over_budget:
+            return plan
+        try:
+            alternative = self._create_fallback_plan(request, preferred)
+        except TripPlanningUnavailable:
+            return plan
+
+        preserve_recommendations(plan, alternative)
+        fill_reference_estimates(alternative, request)
+        recalculate_trip_budget(alternative, request)
+        alternative_matches = self._label_preferences(alternative, preferred)
+        cheaper = alternative.budget.total < plan.budget.total
+        fits_budget = request.budget_limit is None or alternative.budget.total <= request.budget_limit
+        if not incomplete_plan and not (
+            (over_budget and cheaper) or (len(alternative_matches) > len(current_matches) and (fits_budget or cheaper))
+        ):
+            return plan
+        alternative.weather_info = plan.weather_info
+        return alternative
+
+    @staticmethod
+    def _search_attractions(city: str, keyword: str | None, *, page: int = 1) -> list[Attraction]:
+        return [
+            Attraction(name=place.name, address=place.address, location=place.location, poi_id=place.id,
+                       category=place.type or "景点", visit_duration=90,
+                       description="景点信息来自高德地图，游览时长为估算。")
+            for place in search_city_pois(city, keyword, types=None if keyword else "110000", page=page)
+        ]
+
+    @staticmethod
+    def _search_preferences(request: TripRequest) -> dict[str, list[Attraction]]:
+        interests = list(dict.fromkeys(preference for preference in request.preferences
+                                      if preference in INTEREST_SEARCH))
+        if not interests:
+            return {}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            matches = pool.map(lambda interest: MultiAgentTripPlanner._search_attractions(
+                request.city, INTEREST_SEARCH[interest],
+            ), interests)
+            return dict(zip(interests, matches))
+
+    @staticmethod
+    def _label_preferences(plan: TripPlan, preferred: dict[str, list[Attraction]]) -> set[str]:
+        locations = {
+            interest: {key for spot in spots for key in (spot.poi_id, spot.name.strip()) if key}
+            for interest, spots in preferred.items()
+        }
+        matches = set()
+        for day in plan.days:
+            for spot in day.attractions:
+                spot.matched_preferences = [
+                    interest for interest, keys in locations.items()
+                    if spot.poi_id in keys or spot.name.strip() in keys
                 ]
+                matches.update(spot.matched_preferences)
+        return matches
+
+    @staticmethod
+    def _create_fallback_plan(request: TripRequest, preferred: dict[str, list[Attraction]] | None = None) -> TripPlan:
+        """按兴趣和可用门票预算选择真实地点，使用参考价格补全开支。"""
+        if preferred is None:
+            preferred = MultiAgentTripPlanner._search_preferences(request)
+        candidates = {}
+        for matches in zip_longest(*preferred.values()):
+            for attraction in matches:
+                if attraction is not None:
+                    candidates.setdefault(attraction.poi_id, attraction)
+        for attraction in MultiAgentTripPlanner._search_attractions(request.city, None):
+            candidates.setdefault(attraction.poi_id, attraction)
+
+        target_count = request.travel_days * 2
+        for page in range(2, ceil(target_count / POI_PAGE_SIZE) + 1):
+            if len(candidates) >= target_count:
+                break
+            city_results = MultiAgentTripPlanner._search_attractions(request.city, None, page=page)
+            if not city_results:
+                break
+            for attraction in city_results:
+                candidates.setdefault(attraction.poi_id, attraction)
+
+        if len(candidates) < request.travel_days:
+            raise TripPlanningUnavailable()
+
+        attractions = list(candidates.values())
+        if request.budget_limit is None:
+            attractions = attractions[:target_count]
+        else:
+            prices = reference_costs(request)
+            base_cost = (
+                request.travel_days * request.party_size * (sum(prices.meals) + prices.transit)
+                + (request.travel_days - 1) * ((request.party_size + 1) // 2) * prices.room
             )
-            days.append(day_plan)
-        
-        return TripPlan(
+            available = max(0, request.budget_limit - base_cost) // request.party_size
+            per_stop = available // request.travel_days
+            affordable = [item for item in attractions if ticket_allowance(item) <= per_stop]
+            higher_cost = sorted(
+                (item for item in attractions if ticket_allowance(item) > per_stop), key=ticket_allowance,
+            )
+            selected = (affordable + higher_cost)[:request.travel_days]
+            remaining = available - sum(ticket_allowance(item) for item in selected)
+            selected_ids = {item.poi_id for item in selected}
+            preferred_ids = {spot.poi_id for spots in preferred.values() for spot in spots}
+            if remaining < 0 and preferred_ids and not (selected_ids & preferred_ids):
+                # 已无法满足预算时，仍保留一个有兴趣匹配的地点并显示实际估算。
+                cheapest_preferred = min(
+                    (spot for spot in attractions if spot.poi_id in preferred_ids), key=ticket_allowance,
+                )
+                remaining += ticket_allowance(selected[-1]) - ticket_allowance(cheapest_preferred)
+                selected[-1] = cheapest_preferred
+                selected_ids = {item.poi_id for item in selected}
+            for item in attractions:
+                if len(selected) == target_count:
+                    break
+                cost = ticket_allowance(item)
+                if item.poi_id not in selected_ids and cost <= remaining:
+                    selected.append(item)
+                    remaining -= cost
+            attractions = selected
+
+        start_date = date.fromisoformat(request.start_date)
+        count = len(attractions)
+        days = [
+            DayPlan(
+                date=(start_date + timedelta(days=index)).isoformat(), day_index=index,
+                description=f"第{index + 1}天景点安排", transportation=request.transportation,
+                accommodation=request.accommodation,
+                attractions=attractions[index * count // request.travel_days:(index + 1) * count // request.travel_days],
+            )
+            for index in range(request.travel_days)
+        ]
+        plan = TripPlan(
             city=request.city,
             start_date=request.start_date,
             end_date=request.end_date,
             days=days,
             weather_info=[],
-            overall_suggestions=f"这是为您规划的{request.city}{request.travel_days}日游行程,建议提前查看各景点的开放时间。"
+            overall_suggestions="已按所选兴趣和全团预算从高德景点中筛选行程。参考费用请在出发前向景区或商家确认。",
         )
+        fill_reference_estimates(plan, request)
+        recalculate_trip_budget(plan, request)
+        MultiAgentTripPlanner._label_preferences(plan, preferred)
+        return plan
 
 
 # 全局多智能体系统实例

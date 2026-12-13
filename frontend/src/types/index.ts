@@ -14,7 +14,8 @@ export interface Attraction {
   category?: string
   rating?: number
   image_url?: string
-  ticket_price?: number
+  ticket_price?: number | null
+  matched_preferences?: string[]
 }
 
 export interface Meal {
@@ -22,19 +23,21 @@ export interface Meal {
   name: string
   address?: string
   location?: Location
+  poi_id?: string | null
   description?: string
-  estimated_cost?: number
+  estimated_cost?: number | null
 }
 
 export interface Hotel {
   name: string
   address: string
   location?: Location
+  poi_id?: string | null
   price_range: string
   rating: string
   distance: string
   type: string
-  estimated_cost?: number
+  estimated_cost?: number | null
 }
 
 export interface Budget {
@@ -43,6 +46,7 @@ export interface Budget {
   total_meals: number
   total_transportation: number
   total: number
+  complete?: boolean
 }
 
 export interface DayPlan {
@@ -50,6 +54,7 @@ export interface DayPlan {
   day_index: number
   description: string
   transportation: string
+  transportation_cost?: number | null
   accommodation: string
   hotel?: Hotel
   attractions: Attraction[]
@@ -74,6 +79,8 @@ export interface TripPlan {
   weather_info: WeatherInfo[]
   overall_suggestions: string
   budget?: Budget
+  planning_request?: TripFormData | null
+  reference_estimates?: boolean
 }
 
 export interface TripFormData {
@@ -81,6 +88,8 @@ export interface TripFormData {
   start_date: string
   end_date: string
   travel_days: number
+  party_size?: number
+  budget_limit?: number | null
   transportation: string
   accommodation: string
   preferences: string[]

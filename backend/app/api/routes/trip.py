@@ -10,7 +10,9 @@ from ...models.schemas import (
     TripRequest,
     TripPlanResponse,
 )
-from ...agents.trip_planner_agent import get_trip_planner_agent
+from ...agents.trip_planner_agent import TripPlanningUnavailable, get_trip_planner_agent
+from ...services.trip_budget import recalculate_trip_budget
+from ...services.trip_estimates import fill_reference_estimates
 from ...storage import database, trip_values
 
 router = APIRouter(prefix="/trip", tags=["旅行规划"])
@@ -55,17 +57,23 @@ async def plan_trip(
         # 生成旅行计划
         print("🚀 开始生成旅行计划...")
         trip_plan = agent.plan_trip(request)
+        # 自由文本可能包含私人信息，只用于本次规划。
+        trip_plan.planning_request = request.model_copy(update={"free_text_input": ""})
+        fill_reference_estimates(trip_plan, request)
+        recalculate_trip_budget(trip_plan)
 
         print("✅ 旅行计划生成成功,准备返回响应\n")
 
+    except TripPlanningUnavailable as error:
+        raise HTTPException(status_code=503, detail="暂时无法获取该城市的景点，请核对城市名称或稍后重试") from error
     except Exception as e:
         print(f"❌ 生成旅行计划失败: {str(e)}")
         import traceback
         traceback.print_exc()
         raise HTTPException(
             status_code=500,
-            detail=f"生成旅行计划失败: {str(e)}"
-        )
+            detail="生成旅行计划失败，请稍后重试"
+        ) from e
 
     history_id = None
     if user is not None and token is not None:

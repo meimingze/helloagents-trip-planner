@@ -11,7 +11,7 @@
 
     <section id="trip-planner" class="planner" aria-labelledby="planner-title">
       <div class="planner-heading">
-        <div><h2 id="planner-title">规划你的旅行</h2><p>先选城市和日期，再按需要添加旅行偏好。</p></div>
+        <div><h2 id="planner-title">{{ draft ? '调整规划条件' : '规划你的旅行' }}</h2><p>选择一座城市和 1 至 {{ MAX_TRAVEL_DAYS }} 天的日期，再填写人数与全团预算。</p></div>
         <span v-if="formData.start_date && formData.end_date" class="day-count">{{ travelDays }} 天</span>
       </div>
 
@@ -19,7 +19,7 @@
         <a-form :model="formData" layout="vertical" :disabled="loading" @finish="handleSubmit">
           <div class="travel-dates">
             <a-form-item class="city-field" label="目的地城市" name="city" :rules="[{ required: true, whitespace: true, message: '请输入目的地城市' }]">
-              <a-input v-model:value="formData.city" size="large" placeholder="例如：杭州">
+              <a-input v-model:value="formData.city" :maxlength="64" size="large" placeholder="例如：杭州">
                 <template #prefix><EnvironmentOutlined /></template>
               </a-input>
             </a-form-item>
@@ -31,7 +31,16 @@
             </a-form-item>
           </div>
 
-          <details class="preferences">
+          <div class="preference-grid">
+            <a-form-item label="出游人数" name="party_size" :rules="[{ required: true, type: 'number', message: '请输入出游人数' }]">
+              <a-input-number v-model:value="formData.party_size" :min="1" :step="1" size="large" addon-after="人" />
+            </a-form-item>
+            <a-form-item label="全团预算" name="budget_limit" :rules="[{ required: true, type: 'number', message: '请输入全团预算' }]">
+              <a-input-number v-model:value="formData.budget_limit" :min="0" :step="1" size="large" addon-after="元" placeholder="例如：1600" />
+            </a-form-item>
+          </div>
+
+          <details class="preferences" :open="draft ? true : undefined">
             <summary>旅行偏好 <span>选填</span></summary>
             <div class="preferences-content">
               <div class="preference-grid">
@@ -55,7 +64,7 @@
 
           <div class="form-actions">
             <a-button type="primary" html-type="submit" size="large" :loading="loading" class="submit-button">
-              {{ loading ? '正在生成行程' : '生成我的行程' }}
+              {{ loading ? '正在生成行程' : draft ? '重新生成方案' : '生成我的行程' }}
               <ArrowRightOutlined v-if="!loading" />
             </a-button>
             <p v-if="loading" class="loading-status" role="status">已等待 {{ elapsedSeconds }} 秒，请保持页面开启。</p>
@@ -87,26 +96,33 @@ import { message } from 'ant-design-vue'
 import { ArrowDownOutlined, ArrowRightOutlined, CompassOutlined, EnvironmentOutlined } from '@ant-design/icons-vue'
 import { generateTripPlan } from '@/services/api'
 import { account } from '@/services/accounts'
+import { takeTripDraft } from '@/services/tripDraft'
 import type { TripFormData } from '@/types'
-import type { Dayjs } from 'dayjs'
+import dayjs, { type Dayjs } from 'dayjs'
 
-type TripFormState = Omit<TripFormData, 'start_date' | 'end_date' | 'travel_days'> & {
+type TripFormState = Omit<TripFormData, 'start_date' | 'end_date' | 'travel_days' | 'party_size' | 'budget_limit'> & {
   start_date: Dayjs | null
   end_date: Dayjs | null
+  party_size: number | null
+  budget_limit: number | null
 }
 
 const router = useRouter()
+const MAX_TRAVEL_DAYS = 30
+const draft = takeTripDraft()
 const loading = ref(false)
 const elapsedSeconds = ref(0)
 let elapsedTimer: ReturnType<typeof setInterval> | undefined
 let active = true
 const formData = reactive<TripFormState>({
-  city: '',
-  start_date: null,
-  end_date: null,
-  transportation: '公共交通',
-  accommodation: '经济型酒店',
-  preferences: [],
+  city: draft?.city ?? '',
+  start_date: draft ? dayjs(draft.start_date) : null,
+  end_date: draft ? dayjs(draft.end_date) : null,
+  party_size: draft?.party_size ?? 1,
+  budget_limit: draft?.budget_limit ?? null,
+  transportation: draft?.transportation ?? '公共交通',
+  accommodation: draft?.accommodation ?? '经济型酒店',
+  preferences: draft?.preferences ?? [],
   free_text_input: ''
 })
 
@@ -126,7 +142,7 @@ const travelDays = computed(() => {
 
 const isEndDateDisabled = (date: Dayjs) => {
   const start = formData.start_date
-  return !!start && (date.isBefore(start, 'day') || date.isAfter(start.add(29, 'day'), 'day'))
+  return !!start && (date.isBefore(start, 'day') || date.isAfter(start.add(MAX_TRAVEL_DAYS - 1, 'day'), 'day'))
 }
 
 watch(() => formData.start_date, () => {
@@ -150,9 +166,18 @@ onBeforeUnmount(() => {
 
 async function handleSubmit() {
   if (loading.value) return
-  const { city, start_date: start, end_date: end } = formData
-  if (!city.trim() || !start || !end || isEndDateDisabled(end)) {
-    message.error('请填写目的地，并选择 1 至 30 天的旅行日期')
+  const { city, start_date: start, end_date: end, party_size: partySize, budget_limit: budgetLimit } = formData
+  if (!city.trim() || !start?.isValid() || !end?.isValid() || isEndDateDisabled(end)) {
+    message.error(`请填写目的地，并选择 1 至 ${MAX_TRAVEL_DAYS} 天的旅行日期`)
+    return
+  }
+  if (/[、,，;；/／|→]/u.test(city)) {
+    message.error('每次只填写一座目的地城市')
+    return
+  }
+  if (partySize === null || !Number.isSafeInteger(partySize) || partySize < 1 ||
+      budgetLimit === null || !Number.isSafeInteger(budgetLimit) || budgetLimit < 0) {
+    message.error('请填写正整数人数和非负整数预算（元）')
     return
   }
 
@@ -170,6 +195,8 @@ async function handleSubmit() {
       city: city.trim(),
       start_date: start.format('YYYY-MM-DD'),
       end_date: end.format('YYYY-MM-DD'),
+      party_size: partySize,
+      budget_limit: budgetLimit,
       travel_days: travelDays.value
     })
     if (!active || planningAccount !== account.value?.id) return
@@ -248,6 +275,7 @@ async function handleSubmit() {
 .day-count { flex: none; border-radius: 30px; padding: 6px 12px; color: #3e5846; background: #edf3eb; }
 .travel-dates { display: grid; grid-template-columns: 1.35fr 1fr 1fr; gap: 16px; }
 .preference-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.preference-grid :deep(.ant-input-number-group-wrapper) { width: 100%; }
 .planner :deep(.ant-picker), .planner :deep(.ant-select) { width: 100%; }
 .planner :deep(.ant-form-item-label > label) { color: var(--ink); font-weight: 600; }
 .planner :deep(.ant-input-prefix) { color: var(--accent); margin-inline-end: 9px; }

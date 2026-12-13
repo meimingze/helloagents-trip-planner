@@ -10,6 +10,9 @@ from ...auth import (
 )
 from ...config import get_settings
 from ...models.schemas import Page, TripPlan, TripSummary
+from ...services.trip_budget import recalculate_trip_budget
+from ...services.trip_estimates import fill_reference_estimates, restore_missing_historical_estimate
+from ...services.trip_places import complete_lodging_and_meals, missing_recommendations
 from ...storage import PAGE_SIZE, TRIP_COLUMNS, database, page_result, trip_values
 
 auth_router = APIRouter(prefix="/auth", tags=["账户"], dependencies=[Depends(no_cache)])
@@ -83,18 +86,61 @@ def get_history_trip(trip_id: int, user: CurrentUser) -> TripPlan:
         ).fetchone()
     if row is None:
         raise HTTPException(404, "找不到该行程")
-    return TripPlan.model_validate_json(row["plan_json"])
+    plan = TripPlan.model_validate_json(row["plan_json"])
+    if restore_missing_historical_estimate(plan):
+        recalculate_trip_budget(plan)
+    return plan
+
+
+@history_router.post("/{trip_id}/recommendations", dependencies=[Depends(verify_write)], summary="补齐历史行程餐厅和酒店")
+def complete_recommendations(trip_id: int, request: Request, user: CurrentUser) -> TripPlan:
+    with database() as connection:
+        row = connection.execute(
+            "SELECT plan_json FROM trips WHERE id = ? AND user_id = ?", (trip_id, user.id),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(404, "找不到该行程")
+
+    original = row["plan_json"]
+    plan = TripPlan.model_validate_json(original)
+    if not missing_recommendations(plan):
+        return plan
+    if plan.planning_request is None:
+        raise HTTPException(422, "此旧行程需要先按当前条件重新生成")
+    limit_auth_attempts(request, "trip-recommendations", 12)
+    if not complete_lodging_and_meals(plan, plan.planning_request):
+        raise HTTPException(503, "地图服务暂未返回具体餐厅或酒店，请稍后重试")
+    fill_reference_estimates(plan, plan.planning_request)
+    recalculate_trip_budget(plan)
+
+    with database() as connection:
+        updated = connection.execute("""
+            UPDATE trips SET plan_json = ?
+            WHERE id = ? AND user_id = ? AND plan_json = ?
+        """, (plan.model_dump_json(), trip_id, user.id, original))
+        if not updated.rowcount:
+            raise HTTPException(409, "行程已更新，请刷新后重试")
+    return plan
 
 
 @history_router.put("/{trip_id}", status_code=204, dependencies=[Depends(verify_write)])
 def update_history_trip(trip_id: int, plan: TripPlan, user: CurrentUser):
     with database() as connection:
-        updated = connection.execute("""
+        connection.execute("BEGIN IMMEDIATE")
+        stored = connection.execute(
+            "SELECT plan_json FROM trips WHERE id = ? AND user_id = ?", (trip_id, user.id),
+        ).fetchone()
+        if stored is None:
+            raise HTTPException(404, "找不到该行程")
+        previous_plan = TripPlan.model_validate_json(stored["plan_json"])
+        plan.planning_request = previous_plan.planning_request
+        plan.reference_estimates = plan.reference_estimates or previous_plan.reference_estimates
+        restore_missing_historical_estimate(plan)
+        recalculate_trip_budget(plan)
+        connection.execute("""
             UPDATE trips SET city = ?, start_date = ?, end_date = ?, plan_json = ?
             WHERE id = ? AND user_id = ?
         """, (*trip_values(plan), trip_id, user.id))
-        if not updated.rowcount:
-            raise HTTPException(404, "找不到该行程")
 
 
 @history_router.delete("/{trip_id}", status_code=204, dependencies=[Depends(verify_write)])

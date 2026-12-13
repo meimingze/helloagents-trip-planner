@@ -1,233 +1,174 @@
-# HelloAgents智能旅行助手 🌍✈️
+# HelloAgents 智能旅行助手
 
-基于HelloAgents框架构建的智能旅行规划助手,集成高德地图MCP服务,提供个性化的旅行计划生成。
+本项目基于 HelloAgents 和高德地图服务生成多日旅行计划。用户可以按目的地、日期和出行偏好规划景点、交通、住宿与餐饮，并查看天气、预算和地图。行程可导出为图片或 PDF。登录后，行程会保存到个人历史，可重新打开、修改或删除。
 
-## ✨ 功能特点
+管理员可以查看账号及行程统计，按条件查询用户和行程，并启用或停用普通账号。
 
-- 🤖 **AI驱动的旅行规划**: 基于HelloAgents框架的SimpleAgent,智能生成详细的多日旅程
-- 🗺️ **高德地图集成**: 通过MCP协议接入高德地图服务,支持景点搜索、路线规划、天气查询
-- 🧠 **智能工具调用**: Agent自动调用高德地图MCP工具,获取实时POI、路线和天气信息
-- 🎨 **现代化前端**: Vue3 + TypeScript + Vite,响应式设计,流畅的用户体验
-- 📱 **完整功能**: 包含住宿、交通、餐饮和景点游览时间推荐
-- 👤 **账号与行程历史**：注册或登录后自动保存新行程，可以重新打开、修改或删除
-- 🔧 **后台管理**：管理员可以查看账号和行程概要，启用或停用普通账号
+## 技术栈
 
-## 🏗️ 技术栈
+| 模块 | 技术 |
+| --- | --- |
+| 前端 | Vue 3、TypeScript、Vite、Ant Design Vue |
+| 后端 | Python、FastAPI、Uvicorn、HelloAgents |
+| 数据存储 | SQLite |
+| 外部服务 | 高德地图 Web 服务、JavaScript API 与 MCP 服务，以及兼容的模型服务 |
 
-### 后端
-- **框架**: HelloAgents (基于SimpleAgent)
-- **API**: FastAPI
-- **MCP工具**: amap-mcp-server (高德地图)
-- **LLM**: 支持多种LLM提供商(OpenAI, DeepSeek等)
+## 环境要求
 
-### 前端
-- **框架**: Vue 3 + TypeScript
-- **构建工具**: Vite
-- **UI组件库**: Ant Design Vue
-- **地图服务**: 高德地图 JavaScript API
-- **HTTP客户端**: Axios
+- Python 3.10 或以上版本。
+- Node.js 和 npm，建议使用 Node.js 22 或以上版本。
+- 高德地图 Web 服务 Key，以及 Web 端 JavaScript API Key 和对应安全密钥。
+- 模型服务的 API Key、服务地址和模型名称。
 
-## 📁 项目结构
+后端使用 `uvx` 启动高德地图 MCP 服务。安装后端依赖后，请确保启动后端的进程可以在 PATH 中找到 `uvx`，并能访问相关外部服务。
 
-```
-helloagents-trip-planner/
-├── backend/                    # 后端服务
-│   ├── app/
-│   │   ├── agents/            # Agent实现
-│   │   │   └── trip_planner_agent.py
-│   │   ├── api/               # FastAPI路由
-│   │   │   ├── main.py
-│   │   │   └── routes/
-│   │   │       ├── trip.py
-│   │   │       └── map.py
-│   │   ├── services/          # 服务层
-│   │   │   ├── amap_service.py
-│   │   │   └── llm_service.py
-│   │   ├── models/            # 数据模型
-│   │   │   └── schemas.py
-│   │   └── config.py          # 配置管理
-│   ├── requirements.txt
-│   ├── .env.example
-│   └── .gitignore
-├── frontend/                   # 前端应用
-│   ├── src/
-│   │   ├── components/        # Vue组件
-│   │   ├── services/          # API服务
-│   │   ├── types/             # TypeScript类型
-│   │   └── views/             # 页面视图
-│   ├── package.json
-│   └── vite.config.ts
-└── README.md
+## 本地运行
+
+### Windows
+
+在项目根目录执行以下命令。复制配置模板后，分别编辑 `backend/.env` 和 `frontend/.env`，填写下一节列出的配置。已有 `.env` 时直接编辑对应文件。
+
+```powershell
+python -m venv backend/venv
+.\backend\venv\Scripts\python.exe -m pip install -r backend/requirements.txt
+npm.cmd --prefix frontend ci
+
+Copy-Item backend/.env.example backend/.env
+Copy-Item frontend/.env.example frontend/.env
 ```
 
-## 🚀 快速开始
+配置完成后，在项目根目录运行 `python start.py`，也可以双击 `start.bat`。启动脚本会分别打开前端和后端窗口，服务就绪后打开 [旅行助手](http://127.0.0.1:5173/)。
 
-### 前提条件
+| 命令 | 用途 |
+| --- | --- |
+| `python start.py --check` | 检查运行环境与配置 |
+| `python stop.py` | 停止属于本项目的前后端服务，并检查端口是否释放 |
+| `python stop.py --check` | 查看 8000 和 5173 端口占用及进程归属 |
 
-- Python 3.10+
-- Node.js 16+
-- 高德地图API密钥 (Web服务API和Web端(JS API))
-- LLM API密钥 (OpenAI/DeepSeek等)
+### Linux 或 macOS
 
-### 后端安装
+在第一个终端从项目根目录进入后端目录，安装依赖并准备配置文件。
 
-Windows 用户完成下方依赖安装和 `.env` 配置后，在项目根目录执行 `python start.py`，或双击 `start.bat`（同样调用 Python 启动脚本）。启动器仅使用 Python 标准库，自动使用 `backend/venv` 启动后端，分别打开前后端终端，服务就绪后自动打开网页，无需手动激活虚拟环境。请保持两个服务窗口开启；停止时分别按 `Ctrl+C`。默认使用后端 8000、前端 5173 端口，端口已被占用时会提示，不会终止已有进程。启动失败时可在对应窗口查看报错。执行 `python start.py --check` 可仅检查环境，不启动服务。
-
-也可以在项目根目录运行 `python stop.py` 关闭本项目的前后端，并检查 8000 和 5173 端口是否释放。运行 `python stop.py --check` 可仅查看端口和进程归属。脚本只关闭能确认属于当前项目的服务；后端通过 `backend/run.py` 启动后会记录进程信息，便于识别热重载留下的进程。
-
-1. 进入后端目录
 ```bash
 cd backend
+python3 -m venv venv
+source venv/bin/activate
+python -m pip install -r requirements.txt
+cp -n .env.example .env
 ```
 
-2. 创建虚拟环境
+填写 `backend/.env` 后，在同一终端启动后端。
+
 ```bash
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+python run.py
 ```
 
-3. 安装依赖
-```bash
-pip install -r requirements.txt
-```
+在第二个终端从项目根目录进入前端目录。
 
-4. 配置环境变量
-```bash
-cp .env.example .env
-# 编辑.env文件,填入你的API密钥
-```
-
-5. 启动后端服务
-```bash
-uvicorn app.api.main:app --reload --host 0.0.0.0 --port 8000
-```
-
-### 前端安装
-
-1. 进入前端目录
 ```bash
 cd frontend
+npm ci
+cp -n .env.example .env
 ```
 
-2. 安装依赖
-```bash
-npm install
-```
+填写 `frontend/.env` 后，在同一终端启动前端。
 
-3. 配置环境变量
-```bash
-# 创建.env文件, 填入高德地图Web API Key 和 Web端JS API Key
-cp .env.example .env
-```
-
-4. 启动开发服务器
 ```bash
 npm run dev
 ```
 
-5. 打开浏览器访问 `http://localhost:5173`
+启动后访问 [http://localhost:5173](http://localhost:5173)。停止开发服务时，在两个终端分别按 `Ctrl+C`。
 
-### 账号、历史与后台
+## 环境变量
 
-- 在导航栏中选择「注册」，然后生成行程。生成成功后即可在「行程历史」中重新打开。结果页的「保存修改」会更新原记录。
-- 游客仍可生成和编辑当前行程，数据保存在当前标签页。上线前的浏览器临时行程不会自动导入账号。
-- 首次启动时，后端会创建 `backend/data/trip_planner.sqlite3`。如需指定存储位置，在 `backend/.env` 中设置 `DATABASE_PATH`，并保留该数据库文件。
-- 管理员通过本地终端交互创建。Windows 在项目根目录运行以下命令，按提示设置用户名和密码。其他系统可在 `backend` 目录激活虚拟环境后运行 `python create_admin.py`。
+| 文件 | 变量 | 用途 |
+| --- | --- | --- |
+| `backend/.env` | `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL_ID` | 配置模型服务 |
+| `backend/.env` | `AMAP_API_KEY` | 高德地图 Web 服务 Key，供后端和 MCP 服务使用 |
+| `backend/.env` | `DATABASE_PATH` | SQLite 文件路径，默认是 `backend/data/trip_planner.sqlite3` |
+| `backend/.env` | `SESSION_COOKIE_SECURE` | 本地 HTTP 开发默认为 `false`，HTTPS 部署时设为 `true` |
+| `backend/.env` | `CORS_ORIGINS` | 前后端在同一站点的不同来源上部署时，配置允许访问 API 的前端来源 |
+| `frontend/.env` | `VITE_AMAP_WEB_JS_KEY` | 高德地图 Web 端 JavaScript API Key |
+| `frontend/.env` | `VITE_AMAP_SECURITY_JS_CODE` | JavaScript API Key 对应的安全密钥，供本地开发使用 |
+| `frontend/.env` | `VITE_API_BASE_URL` | API 基础地址。本地 Vite 代理和生产同源部署均可留空 |
+
+各环境的 `.env` 文件单独管理。模型密钥和后端地图密钥保存在服务器端的 `backend/.env` 中。
+
+## 账号、行程和后台管理
+
+1. 在网站首页注册或登录，填写目的地和出行日期，点击「生成我的行程」。
+2. 登录后生成的行程会自动保存，在「行程历史」中可以查看、修改或删除。游客生成的临时行程保存在当前浏览器标签页。
+3. 管理员登录后可通过导航栏进入「后台管理」。总览显示统计与最近记录，用户管理支持按角色和状态筛选，行程管理支持按目的地或所属账号查询。停用账号会撤销其登录会话，并保留已保存的行程。
+
+### 创建管理员
+
+在 Windows 上，从项目根目录执行以下命令，按提示输入用户名和至少 12 个字符的密码。
 
 ```powershell
 cd backend
 .\venv\Scripts\python.exe create_admin.py
 ```
 
-- 使用管理员账号登录后，从导航栏进入「后台管理」。总览展示账号和行程数量及最近记录。用户管理支持按用户名、角色和状态筛选，点击用户的行程数可直接查看该用户的记录。行程管理支持按目的地或用户名搜索。停用普通账号会注销其会话并保留历史记录。
-- 线上使用 HTTPS，建议用同一个站点提供前端并代理 `/api` 到后端，在 `backend/.env` 中设置 `SESSION_COOKIE_SECURE=true`。如前后端用同站点下的不同来源，将前端来源加入 `CORS_ORIGINS`。
+Linux 或 macOS 用户在 `backend` 目录中激活虚拟环境后运行 `python create_admin.py`。创建完成后，用管理员账号登录并访问 [后台总览](http://localhost:5173/admin)。
 
-## 📝 使用指南
+### 数据持久化
 
-1. 在首页填写旅行信息:
-   - 目的地城市
-   - 旅行日期和天数
-   - 交通方式偏好
-   - 住宿偏好
-   - 旅行风格标签
+后端首次启动时会创建数据库。账号、登录会话和行程均保存在 SQLite 文件中。部署时将数据库放在持久化存储上，定期备份。迁移或重新部署时，用 `DATABASE_PATH` 指向恢复后的数据库，以继续使用已有账号和行程。
 
-2. 点击"生成旅行计划"按钮
+## 生产部署
 
-3. 系统将:
-   - 调用HelloAgents Agent生成初步计划
-   - Agent自动调用高德地图MCP工具搜索景点
-   - Agent获取天气信息和路线规划
-   - 整合所有信息生成完整行程
+建议使用 Nginx 提供 `frontend/dist` 和 HTTPS，将 `/api/` 转发到监听 `127.0.0.1:8000` 的 FastAPI。前端配置单页应用回退到 `index.html`，以支持直接打开或刷新 `/admin`、`/history` 等页面。后端可用 systemd 管理，从 `backend` 目录运行以下命令。
 
-4. 查看结果:
-   - 每日详细行程
-   - 景点信息与地图标记
-   - 交通路线规划
-   - 天气预报
-   - 餐饮推荐
-
-## 🔧 核心实现
-
-### HelloAgents Agent集成
-
-```python
-from hello_agents import SimpleAgent, HelloAgentsLLM
-from hello_agents.tools import MCPTool
-
-# 创建高德地图MCP工具
-amap_tool = MCPTool(
-    name="amap",
-    server_command=["uvx", "amap-mcp-server"],
-    env={"AMAP_MAPS_API_KEY": "your_api_key"},
-    auto_expand=True
-)
-
-# 创建旅行规划Agent
-agent = SimpleAgent(
-    name="旅行规划助手",
-    llm=HelloAgentsLLM(),
-    system_prompt="你是一个专业的旅行规划助手..."
-)
-
-# 添加工具
-agent.add_tool(amap_tool)
+```bash
+./venv/bin/python -m uvicorn app.api.main:app --host 127.0.0.1 --port 8000
 ```
 
-### MCP工具调用
+部署到华为云时，可使用 ECS 运行服务，并将 SQLite 保存在加密的 EVS 数据盘上。公网入口由 Nginx 或接入的 WAF 提供，SSH 来源限制为管理地址。
 
-Agent可以自动调用以下高德地图MCP工具:
-- `maps_text_search`: 搜索景点POI
-- `maps_weather`: 查询天气
-- `maps_direction_walking_by_address`: 步行路线规划
-- `maps_direction_driving_by_address`: 驾车路线规划
-- `maps_direction_transit_integrated_by_address`: 公共交通路线规划
+公开访问前，应为生成行程接口配置频率和并发限制，启用 HTTPS 安全 Cookie，设置数据库与备份的访问权限。当前 SQLite 由标准驱动读写，数据库文件级加密需另行配置；高德地图 JS API 的生产接入应使用[高德服务端代理模式](https://lbs.amap.com/api/javascript-api-v2/guide/abc/jscode)。
 
-## 📄 API文档
+## API 文档与测试
 
-启动后端服务后,访问 `http://localhost:8000/docs` 查看完整的API文档。
+启动本地后端后，可访问 [Swagger UI](http://localhost:8000/docs) 或 [ReDoc](http://localhost:8000/redoc)。
 
-主要端点:
-- `POST /api/trip/plan` - 生成旅行计划
-- `GET /api/map/poi` - 搜索POI
-- `GET /api/map/weather` - 查询天气
-- `POST /api/map/route` - 规划路线
+| 接口 | 用途 |
+| --- | --- |
+| `GET /health` | 检查后端服务状态 |
+| `POST /api/trip/plan` | 生成旅行计划 |
+| `POST /api/auth/register`、`POST /api/auth/login` | 注册、登录 |
+| `GET /api/history` | 查询当前账号的行程历史 |
+| `GET /api/admin/overview` | 查询后台总览 |
+| `GET /api/admin/users`、`GET /api/admin/trips` | 查询后台用户和行程列表 |
 
-## 🤝 贡献指南
+在 `frontend` 目录运行 `npm run build` 进行类型检查和前端构建。在 `backend` 目录激活虚拟环境后，运行 `python -m unittest discover -s tests -v` 执行后端集成测试。
 
-欢迎提交Pull Request或Issue!
+## 项目结构
 
-## 📜 开源协议
+```text
+helloagents-trip-planner/
+├── backend/
+│   ├── app/
+│   │   ├── agents/             # 行程规划智能体
+│   │   ├── api/routes/         # 规划、账号、历史和后台接口
+│   │   ├── models/             # 请求和响应模型
+│   │   ├── services/           # 地图、模型和图片服务
+│   │   ├── auth.py             # 密码哈希和会话校验
+│   │   └── storage.py          # SQLite 存储
+│   ├── tests/                  # 后端集成测试
+│   └── create_admin.py         # 管理员创建脚本
+├── frontend/
+│   └── src/views/              # 旅行页面和后台管理页面
+├── start.py                    # Windows 启动脚本
+└── stop.py                     # Windows 停止脚本
+```
 
-CC BY-NC-SA 4.0
+## 许可证
 
-## 🙏 致谢
+CC BY-NC-SA 4.0。
 
-- [HelloAgents](https://github.com/datawhalechina/Hello-Agents) - 智能体教程
-- [HelloAgents框架](https://github.com/jjyaoao/HelloAgents) - 智能体框架
-- [高德地图开放平台](https://lbs.amap.com/) - 地图服务
-- [amap-mcp-server](https://github.com/sugarforever/amap-mcp-server) - 高德地图MCP服务器
+## 相关项目
 
----
-
-**HelloAgents智能旅行助手** - 让旅行计划变得简单而智能 🌈
-
+- [HelloAgents 教程](https://github.com/datawhalechina/Hello-Agents)
+- [HelloAgents 框架](https://github.com/jjyaoao/HelloAgents)
+- [高德地图开放平台](https://lbs.amap.com/)
+- [amap-mcp-server](https://github.com/sugarforever/amap-mcp-server)

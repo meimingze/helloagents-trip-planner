@@ -1,10 +1,11 @@
 """数据模型定义"""
 
 from typing import Generic, List, Optional, TypeVar, Union
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from datetime import date
 
 Item = TypeVar("Item")
+MAX_TRAVEL_DAYS = 30
 
 
 class Page(BaseModel, Generic[Item]):
@@ -24,14 +25,45 @@ class TripSummary(BaseModel):
 
 class TripRequest(BaseModel):
     """旅行规划请求"""
-    city: str = Field(..., description="目的地城市", example="北京")
+    city: str = Field(min_length=1, max_length=64, description="目的地城市", example="北京")
     start_date: str = Field(..., description="开始日期 YYYY-MM-DD", example="2025-06-01")
     end_date: str = Field(..., description="结束日期 YYYY-MM-DD", example="2025-06-03")
-    travel_days: int = Field(..., description="旅行天数", ge=1, le=30, example=3)
+    travel_days: int = Field(..., description="旅行天数", ge=1, le=MAX_TRAVEL_DAYS, example=3)
+    party_size: int = Field(default=1, ge=1, strict=True, description="出游人数")
+    budget_limit: Optional[int] = Field(default=None, ge=0, strict=True, description="全团预算上限（元）")
     transportation: str = Field(..., description="交通方式", example="公共交通")
     accommodation: str = Field(..., description="住宿偏好", example="经济型酒店")
     preferences: List[str] = Field(default=[], description="旅行偏好标签", example=["历史文化", "美食"])
     free_text_input: Optional[str] = Field(default="", description="额外要求", example="希望多安排一些博物馆")
+
+    @field_validator("city", mode="before")
+    @classmethod
+    def trim_city(cls, value):
+        if isinstance(value, str):
+            if any(separator in value for separator in ("、", ",", "，", ";", "；", "/", "／", "|", "→")):
+                raise ValueError("每次只填写一座目的地城市")
+            return value.strip()
+        return value
+
+    @field_validator("start_date", "end_date")
+    @classmethod
+    def validate_date(cls, value: str) -> str:
+        try:
+            parsed = date.fromisoformat(value)
+        except ValueError:
+            raise ValueError("日期必须为有效的 YYYY-MM-DD") from None
+        if parsed.isoformat() != value:
+            raise ValueError("日期必须为有效的 YYYY-MM-DD")
+        return value
+
+    @model_validator(mode="after")
+    def validate_length(self):
+        days = (date.fromisoformat(self.end_date) - date.fromisoformat(self.start_date)).days + 1
+        if not 1 <= days <= MAX_TRAVEL_DAYS:
+            raise ValueError(f"请选择 1 至 {MAX_TRAVEL_DAYS} 天的旅行日期，返回日期须等于或晚于出发日期")
+        if days != self.travel_days:
+            raise ValueError("旅行天数须与起止日期一致")
+        return self
     
     class Config:
         json_schema_extra = {
@@ -40,6 +72,8 @@ class TripRequest(BaseModel):
                 "start_date": "2025-06-01",
                 "end_date": "2025-06-03",
                 "travel_days": 3,
+                "party_size": 4,
+                "budget_limit": 1600,
                 "transportation": "公共交通",
                 "accommodation": "经济型酒店",
                 "preferences": ["历史文化", "美食"],
@@ -84,7 +118,8 @@ class Attraction(BaseModel):
     photos: Optional[List[str]] = Field(default_factory=list, description="景点图片URL列表")
     poi_id: Optional[str] = Field(default="", description="POI ID")
     image_url: Optional[str] = Field(default=None, description="图片URL")
-    ticket_price: int = Field(default=0, description="门票价格(元)")
+    ticket_price: Optional[int] = Field(default=None, description="每人门票估算（元）")
+    matched_preferences: list[str] = Field(default_factory=list, description="与景点匹配的出游兴趣")
 
 
 class Meal(BaseModel):
@@ -93,8 +128,9 @@ class Meal(BaseModel):
     name: str = Field(..., description="餐饮名称")
     address: Optional[str] = Field(default=None, description="地址")
     location: Optional[Location] = Field(default=None, description="经纬度坐标")
+    poi_id: Optional[str] = Field(default=None, description="高德餐厅地点编号")
     description: Optional[str] = Field(default=None, description="描述")
-    estimated_cost: int = Field(default=0, description="预估费用(元)")
+    estimated_cost: Optional[int] = Field(default=None, description="每人每餐估算（元）")
 
 
 class Hotel(BaseModel):
@@ -102,11 +138,12 @@ class Hotel(BaseModel):
     name: str = Field(..., description="酒店名称")
     address: str = Field(default="", description="酒店地址")
     location: Optional[Location] = Field(default=None, description="酒店位置")
+    poi_id: Optional[str] = Field(default=None, description="高德酒店地点编号")
     price_range: str = Field(default="", description="价格范围")
     rating: str = Field(default="", description="评分")
     distance: str = Field(default="", description="距离景点距离")
     type: str = Field(default="", description="酒店类型")
-    estimated_cost: int = Field(default=0, description="预估费用(元/晚)")
+    estimated_cost: Optional[int] = Field(default=None, description="每间每晚估算（元）")
 
 
 class DayPlan(BaseModel):
@@ -115,6 +152,7 @@ class DayPlan(BaseModel):
     day_index: int = Field(..., description="第几天(从0开始)")
     description: str = Field(..., description="当日行程描述")
     transportation: str = Field(..., description="交通方式")
+    transportation_cost: Optional[int] = Field(default=None, description="当日人均市内交通估算（元）")
     accommodation: str = Field(..., description="住宿")
     hotel: Optional[Hotel] = Field(default=None, description="推荐酒店")
     attractions: List[Attraction] = Field(default=[], description="景点列表")
@@ -152,6 +190,7 @@ class Budget(BaseModel):
     total_meals: int = Field(default=0, description="餐饮总费用")
     total_transportation: int = Field(default=0, description="交通总费用")
     total: int = Field(default=0, description="总费用")
+    complete: bool = Field(default=True, description="各项费用是否均有估算")
 
 
 class TripPlan(BaseModel):
@@ -163,6 +202,8 @@ class TripPlan(BaseModel):
     weather_info: List[WeatherInfo] = Field(default=[], description="天气信息")
     overall_suggestions: str = Field(..., description="总体建议")
     budget: Optional[Budget] = Field(default=None, description="预算信息")
+    planning_request: Optional[TripRequest] = Field(default=None, description="可用于重新生成的规划条件")
+    reference_estimates: bool = Field(default=False, description="是否使用参考单价补足费用")
 
 
 class TripPlanResponse(BaseModel):
