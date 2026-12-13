@@ -3,16 +3,16 @@
     <!-- 页面头部 -->
     <div class="page-header">
       <a-button class="back-button" size="large" @click="goBack">
-        ← 返回首页
+        ← {{ historyId ? '行程历史' : '返回首页' }}
       </a-button>
-      <a-space size="middle">
+      <a-space v-if="tripPlan" size="middle">
         <a-button v-if="!editMode" @click="toggleEditMode" type="default">
           ✏️ 编辑行程
         </a-button>
-        <a-button v-else @click="saveChanges" type="primary">
+        <a-button v-else @click="saveChanges" type="primary" :loading="saving">
           💾 保存修改
         </a-button>
-        <a-button v-if="editMode" @click="cancelEdit" type="default">
+        <a-button v-if="editMode" @click="cancelEdit" type="default" :disabled="saving">
           ❌ 取消编辑
         </a-button>
 
@@ -276,6 +276,13 @@
       </div>
     </div>
 
+    <a-spin v-else-if="loadingPlan" tip="正在读取行程…" />
+    <a-alert v-else-if="loadError" type="error" :message="loadError" show-icon>
+      <template #action>
+        <router-link v-if="needsLogin" :to="{ name: 'Login', query: { next: route.fullPath } }">重新登录</router-link>
+        <a-button v-else size="small" @click="loadPlan">重试</a-button>
+      </template>
+    </a-alert>
     <a-empty v-else description="没有找到旅行计划数据">
       <template #image>
         <div style="font-size: 80px;">🗺️</div>
@@ -297,17 +304,25 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import axios from 'axios'
 import { message } from 'ant-design-vue'
 import { DownOutlined } from '@ant-design/icons-vue'
 import AMapLoader from '@amap/amap-jsapi-loader'
 import html2canvas from 'html2canvas'
 import jsPDF from 'jspdf'
 import type { TripPlan } from '@/types'
-import apiClient from '@/services/api'
+import apiClient, { apiError } from '@/services/api'
+import { account } from '@/services/accounts'
 
 const router = useRouter()
+const route = useRoute()
+const historyId = typeof route.params.id === 'string' ? route.params.id : null
 const tripPlan = ref<TripPlan | null>(null)
+const loadingPlan = ref(false)
+const loadError = ref('')
+const needsLogin = ref(false)
+const saving = ref(false)
 const editMode = ref(false)
 const originalPlan = ref<TripPlan | null>(null)
 const attractionPhotos = ref<Record<string, string>>({})
@@ -320,27 +335,45 @@ let map: any = null
 const mapLoading = ref(false)
 const mapError = ref('')
 let mapLoadId = 0
+let mounted = true
 
-onMounted(async () => {
-  const data = sessionStorage.getItem('tripPlan')
-  if (data) {
-    tripPlan.value = JSON.parse(data)
-    // 图片请求独立执行，不能阻塞地图初始化。
-    void loadAttractionPhotos()
-    // 等待DOM渲染完成后初始化地图
-    await nextTick()
-    initMap()
+async function loadPlan() {
+  loadingPlan.value = true
+  loadError.value = ''
+  try {
+    if (historyId) {
+      const { data } = await apiClient.get<TripPlan>(`/api/history/${historyId}`)
+      if (!mounted) return
+      tripPlan.value = data
+    } else {
+      const data = sessionStorage.getItem('tripPlan')
+      if (data) tripPlan.value = JSON.parse(data)
+    }
+  } catch (error) {
+    loadError.value = apiError(error, '无法读取行程，请重试')
+    needsLogin.value = axios.isAxiosError(error) && error.response?.status === 401
+    if (needsLogin.value && mounted) account.value = null
+  } finally {
+    loadingPlan.value = false
   }
-})
+  if (mounted && tripPlan.value) {
+    void loadAttractionPhotos()
+    await nextTick()
+    if (mounted) void initMap()
+  }
+}
+
+onMounted(loadPlan)
 
 onBeforeUnmount(() => {
+  mounted = false
   mapLoadId += 1
   map?.destroy()
   map = null
 })
 
 const goBack = () => {
-  router.push('/')
+  router.push(historyId ? '/history' : '/')
 }
 
 // 滚动到指定区域
@@ -360,12 +393,23 @@ const toggleEditMode = () => {
 }
 
 // 保存修改
-const saveChanges = () => {
-  editMode.value = false
-  // 更新sessionStorage
-  if (tripPlan.value) {
-    sessionStorage.setItem('tripPlan', JSON.stringify(tripPlan.value))
+const saveChanges = async () => {
+  if (!tripPlan.value || saving.value) return
+  saving.value = true
+  try {
+    if (historyId) {
+      await apiClient.put(`/api/history/${historyId}`, tripPlan.value)
+    } else {
+      sessionStorage.setItem('tripPlan', JSON.stringify(tripPlan.value))
+    }
+  } catch (error) {
+    message.error(apiError(error, '保存失败，修改仍保留在当前页面'))
+    return
+  } finally {
+    saving.value = false
   }
+  if (!mounted) return
+  editMode.value = false
   message.success('修改已保存')
 
   // 重新初始化地图以反映更改
@@ -389,7 +433,7 @@ const cancelEdit = () => {
 
 // 删除景点
 const deleteAttraction = (dayIndex: number, attrIndex: number) => {
-  if (!tripPlan.value) return
+  if (!tripPlan.value || saving.value) return
 
   const day = tripPlan.value.days[dayIndex]
   if (day.attractions.length <= 1) {
@@ -403,7 +447,7 @@ const deleteAttraction = (dayIndex: number, attrIndex: number) => {
 
 // 移动景点顺序
 const moveAttraction = (dayIndex: number, attrIndex: number, direction: 'up' | 'down') => {
-  if (!tripPlan.value) return
+  if (!tripPlan.value || saving.value) return
 
   const day = tripPlan.value.days[dayIndex]
   const attractions = day.attractions
@@ -871,17 +915,26 @@ const addAttractionMarkers = (AMap: any) => {
       }
     })
 
-    // 创建信息窗口
+    // 地图 SDK 接受 DOM 节点，行程文本由浏览器按纯文本渲染。
+    const content = document.createElement('div')
+    content.style.padding = '10px'
+    const title = document.createElement('h4')
+    title.textContent = attraction.name
+    title.style.margin = '0 0 8px'
+    content.append(title)
+    for (const text of [
+      `地址：${attraction.address}`,
+      `游览时长：${attraction.visit_duration} 分钟`,
+      `描述：${attraction.description}`,
+      `第 ${attraction.dayIndex + 1} 天 · 景点 ${attraction.attrIndex + 1}`
+    ]) {
+      const line = document.createElement('p')
+      line.style.margin = '4px 0'
+      line.textContent = text
+      content.append(line)
+    }
     const infoWindow = new AMap.InfoWindow({
-      content: `
-        <div style="padding: 10px;">
-          <h4 style="margin: 0 0 8px 0;">${attraction.name}</h4>
-          <p style="margin: 4px 0;"><strong>地址:</strong> ${attraction.address}</p>
-          <p style="margin: 4px 0;"><strong>游览时长:</strong> ${attraction.visit_duration}分钟</p>
-          <p style="margin: 4px 0;"><strong>描述:</strong> ${attraction.description}</p>
-          <p style="margin: 4px 0; color: #1890ff;"><strong>第${attraction.dayIndex + 1}天 景点${attraction.attrIndex + 1}</strong></p>
-        </div>
-      `,
+      content,
       offset: new AMap.Pixel(0, -30)
     })
 

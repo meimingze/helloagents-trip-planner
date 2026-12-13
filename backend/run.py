@@ -1,10 +1,13 @@
 """启动脚本"""
 
+import os
+
 import uvicorn
 from app.config import get_settings
 
 if __name__ == "__main__":
     settings = get_settings()
+    os.environ["TRIP_PLANNER_TRACK_BACKEND"] = "1"
     
     uvicorn.run(
         "app.api.main:app",

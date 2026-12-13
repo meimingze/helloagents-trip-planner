@@ -6,6 +6,7 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL?.trim() || ''
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
+  withCredentials: true,
   timeout: 120000, // 2分钟超时
   headers: {
     'Content-Type': 'application/json'
@@ -15,6 +16,9 @@ const apiClient = axios.create({
 // 请求拦截器
 apiClient.interceptors.request.use(
   (config) => {
+    if (['post', 'put', 'patch', 'delete'].includes(config.method ?? '')) {
+      config.headers.set('X-Trip-Request', '1')
+    }
     console.log('发送请求:', config.method?.toUpperCase(), config.url)
     return config
   },
@@ -43,9 +47,8 @@ export async function generateTripPlan(formData: TripFormData): Promise<TripPlan
   try {
     const response = await apiClient.post<TripPlanResponse>('/api/trip/plan', formData)
     return response.data
-  } catch (error: any) {
-    console.error('生成旅行计划失败:', error)
-    throw new Error(error.response?.data?.detail || error.message || '生成旅行计划失败')
+  } catch (error: unknown) {
+    throw new Error(apiError(error, '生成旅行计划失败，请稍后重试'))
   }
 }
 
@@ -60,6 +63,14 @@ export async function healthCheck(): Promise<any> {
     console.error('健康检查失败:', error)
     throw new Error(error.message || '健康检查失败')
   }
+}
+
+export function apiError(error: unknown, fallback: string): string {
+  if (axios.isAxiosError(error)) {
+    const detail = error.response?.data?.detail
+    if (typeof detail === 'string') return detail
+  }
+  return fallback
 }
 
 export default apiClient

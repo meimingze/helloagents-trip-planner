@@ -122,6 +122,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.service:
+            
             return run_service(args.service)
         check_environment()
         if args.check:

@@ -1,9 +1,16 @@
 """FastAPI主应用"""
 
-from fastapi import FastAPI
+import os
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from ..config import get_settings, validate_config, print_config
-from .routes import trip, poi, map as map_routes
+from ..storage import init_database
+from .routes import accounts, admin, trip, poi, map as map_routes
 
 # 获取配置
 settings = get_settings()
@@ -30,6 +37,16 @@ app.add_middleware(
 app.include_router(trip.router, prefix="/api")
 app.include_router(poi.router, prefix="/api")
 app.include_router(map_routes.router, prefix="/api")
+app.include_router(accounts.auth_router, prefix="/api")
+app.include_router(accounts.history_router, prefix="/api")
+app.include_router(admin.router, prefix="/api")
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(request: Request, error: RequestValidationError):
+    if request.url.path in {"/api/auth/register", "/api/auth/login"}:
+        return JSONResponse(status_code=422, content={"detail": "请检查用户名格式和密码长度（12–128 个字符）"})
+    return await request_validation_exception_handler(request, error)
 
 
 @app.on_event("startup")
@@ -45,6 +62,14 @@ async def startup_event():
     # 验证配置
     try:
         validate_config()
+        init_database()
+        if os.name == "nt" and os.environ.get("TRIP_PLANNER_TRACK_BACKEND") == "1":
+            marker = Path(__file__).resolve().parents[2] / "data" / f"backend-{settings.port}.pid"
+            try:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text(f"{os.getpid()} {os.getppid()}\n", encoding="ascii")
+            except OSError as error:
+                print(f"未能写入后端进程记录：{error}")
         print("\n✅ 配置验证通过")
     except ValueError as e:
         print(f"\n❌ 配置验证失败:\n{e}")

@@ -91,5 +91,48 @@ export interface TripPlanResponse {
   success: boolean
   message: string
   data?: TripPlan
+  history_id?: number | null
+}
+
+export interface Account {
+  id: number
+  username: string
+  role: 'user' | 'admin'
+}
+
+export interface TripSummary {
+  id: number
+  city: string
+  start_date: string
+  end_date: string
+  created_at: string
+}
+
+export interface Page<T> {
+  items: T[]
+  has_more: boolean
+}
+
+export interface ManagedAccount extends Account {
+  is_active: boolean
+  created_at: string
+  trip_count: number
+}
+
+export interface ManagedTrip extends TripSummary {
+  username: string
+}
+
+export interface AdminPage<T> extends Page<T> {
+  total: number
+  page_size: number
+}
+
+export interface AdminOverview {
+  total_users: number
+  suspended_users: number
+  total_trips: number
+  recent_users: ManagedAccount[]
+  recent_trips: ManagedTrip[]
 }
 

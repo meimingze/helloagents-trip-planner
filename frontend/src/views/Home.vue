@@ -59,6 +59,10 @@
               <ArrowRightOutlined v-if="!loading" />
             </a-button>
             <p v-if="loading" class="loading-status" role="status">已等待 {{ elapsedSeconds }} 秒，请保持页面开启。</p>
+            <p v-else class="loading-status">
+              <template v-if="account">生成后自动保存到行程历史。</template>
+              <template v-else><router-link to="/login">登录</router-link>后可保存规划并在行程历史中查看。</template>
+            </p>
           </div>
         </a-form>
       </a-config-provider>
@@ -82,6 +86,7 @@ import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { ArrowDownOutlined, ArrowRightOutlined, CompassOutlined, EnvironmentOutlined } from '@ant-design/icons-vue'
 import { generateTripPlan } from '@/services/api'
+import { account } from '@/services/accounts'
 import type { TripFormData } from '@/types'
 import type { Dayjs } from 'dayjs'
 
@@ -94,6 +99,7 @@ const router = useRouter()
 const loading = ref(false)
 const elapsedSeconds = ref(0)
 let elapsedTimer: ReturnType<typeof setInterval> | undefined
+let active = true
 const formData = reactive<TripFormState>({
   city: '',
   start_date: null,
@@ -137,7 +143,10 @@ function stopTimer() {
   elapsedTimer = undefined
 }
 
-onBeforeUnmount(stopTimer)
+onBeforeUnmount(() => {
+  active = false
+  stopTimer()
+})
 
 async function handleSubmit() {
   if (loading.value) return
@@ -148,6 +157,7 @@ async function handleSubmit() {
   }
 
   loading.value = true
+  const planningAccount = account.value?.id
   elapsedSeconds.value = 0
   const startedAt = Date.now()
   elapsedTimer = setInterval(() => {
@@ -162,14 +172,21 @@ async function handleSubmit() {
       end_date: end.format('YYYY-MM-DD'),
       travel_days: travelDays.value
     })
+    if (!active || planningAccount !== account.value?.id) return
     if (!response.success || !response.data) {
       message.error(response.message || '生成行程失败')
       return
     }
+    if (response.history_id) {
+      sessionStorage.removeItem('tripPlan')
+      await router.push({ name: 'HistoryTrip', params: { id: response.history_id } })
+      return
+    }
+    if (planningAccount) message.warning('登录会话已失效，这次行程暂存在当前标签页')
     sessionStorage.setItem('tripPlan', JSON.stringify(response.data))
     await router.push('/result')
   } catch (error: unknown) {
-    message.error(error instanceof Error ? error.message : '生成行程失败，请稍后重试')
+    if (active) message.error(error instanceof Error ? error.message : '生成行程失败，请稍后重试')
   } finally {
     stopTimer()
     loading.value = false

@@ -1,8 +1,23 @@
 """数据模型定义"""
 
-from typing import List, Optional, Union
+from typing import Generic, List, Optional, TypeVar, Union
 from pydantic import BaseModel, Field, field_validator
 from datetime import date
+
+Item = TypeVar("Item")
+
+
+class Page(BaseModel, Generic[Item]):
+    items: list[Item]
+    has_more: bool
+
+
+class TripSummary(BaseModel):
+    id: int
+    city: str
+    start_date: str
+    end_date: str
+    created_at: str
 
 
 # ============ 请求模型 ============
@@ -155,6 +170,7 @@ class TripPlanResponse(BaseModel):
     success: bool = Field(..., description="是否成功")
     message: str = Field(default="", description="消息")
     data: Optional[TripPlan] = Field(default=None, description="旅行计划数据")
+    history_id: Optional[int] = Field(default=None, description="已保存的行程编号")
 
 
 class POIInfo(BaseModel):

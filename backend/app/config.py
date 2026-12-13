@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     # CORS配置 - 使用字符串,在代码中分割
     cors_origins: str = "http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173,http://127.0.0.1:3000"
 
+    database_path: Path = Path(__file__).resolve().parents[1] / "data" / "trip_planner.sqlite3"
+    session_cookie_secure: bool = False
+
     # 高德地图API配置
     amap_api_key: str = ""
 
