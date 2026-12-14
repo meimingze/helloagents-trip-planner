@@ -7,10 +7,9 @@ from itertools import zip_longest
 from math import ceil
 
 from hello_agents import SimpleAgent
-from hello_agents.tools import MCPTool
+from ..services.amap_service import get_amap_mcp_tool
 from ..services.llm_service import get_llm
 from ..models.schemas import TripRequest, TripPlan, DayPlan, Attraction
-from ..config import get_settings
 from ..services.trip_budget import recalculate_trip_budget
 from ..services.trip_estimates import fill_reference_estimates, reference_costs, ticket_allowance
 from ..services.trip_places import (
@@ -150,7 +149,7 @@ PLANNER_AGENT_PROMPT = """你是行程规划专家。你的任务是根据景点
 ```
 
 **重要提示:**
-1. weather_info数组必须包含每一天的天气信息
+1. weather_info 只填已查询到的行程日期预报，缺少预报时返回空数组，不编造天气
 2. 温度必须是纯数字(不要带°C等单位)
 3. 每天安排2-3个景点
 4. 考虑景点之间的距离和游览时间
@@ -173,28 +172,16 @@ class MultiAgentTripPlanner:
         print("🔄 开始初始化多智能体旅行规划系统...")
 
         try:
-            settings = get_settings()
             self.llm = get_llm()
 
             # 创建共享的MCP工具(只创建一次)
             print("  - 创建共享MCP工具...")
-            self.amap_tool = MCPTool(
-                name="amap",
-                description="高德地图服务",
-                server_command=["uvx", "amap-mcp-server"],
-                env={"AMAP_MAPS_API_KEY": settings.amap_api_key},
-                auto_expand=True
-            )
-            self.amap_tool.expandable=True
+            self.amap_tool = get_amap_mcp_tool()
+            self.amap_tool.expandable = True
 
             # 创建景点搜索Agent
             print("  - 创建景点搜索Agent...")
-            self.attraction_agent = SimpleAgent(
-                name="景点搜索专家",
-                llm=self.llm,
-                system_prompt=ATTRACTION_AGENT_PROMPT
-            )
-            self.attraction_agent.add_tool(self.amap_tool)
+            self.attraction_agent = self._new_attraction_agent()
 
             # 创建天气查询Agent
             print("  - 创建天气查询Agent...")
@@ -233,6 +220,11 @@ class MultiAgentTripPlanner:
             traceback.print_exc()
             raise
     
+    def _new_attraction_agent(self) -> SimpleAgent:
+        agent = SimpleAgent(name="景点搜索专家", llm=self.llm, system_prompt=ATTRACTION_AGENT_PROMPT)
+        agent.add_tool(self.amap_tool)
+        return agent
+
     def plan_trip(self, request: TripRequest) -> TripPlan:
         """
         使用多智能体协作生成旅行计划
@@ -243,6 +235,8 @@ class MultiAgentTripPlanner:
         Returns:
             旅行计划
         """
+        has_custom_requirements = bool((request.free_text_input or "").strip())
+        personalized = False
         try:
             print(f"\n{'='*60}")
             print(f"🚀 开始多智能体协作规划旅行...")
@@ -255,25 +249,32 @@ class MultiAgentTripPlanner:
             # 步骤1: 景点搜索Agent搜索景点
             print("📍 步骤1: 搜索景点...")
             attraction_query = self._build_attraction_query(request)
-            attraction_response = self.attraction_agent.run(attraction_query)
-            print(f"景点搜索结果: {attraction_response[:200]}...\n")
+            attraction_agent = self._new_attraction_agent() if has_custom_requirements else self.attraction_agent
+            attraction_response = attraction_agent.run(attraction_query)
+            print("景点搜索完成\n")
 
             # 步骤2: 天气查询Agent查询天气
             print("🌤️  步骤2: 查询天气...")
             weather_query = f"请查询{request.city}的天气信息"
-            weather_response = self.weather_agent.run(weather_query)
+            weather_response = self._run_supplemental_search(self.weather_agent, weather_query, has_custom_requirements)
             print(f"天气查询结果: {weather_response[:200]}...\n")
 
             # 步骤3: 酒店推荐Agent搜索酒店
             print("🏨 步骤3: 搜索酒店...")
             hotel_query = f"请搜索{request.city}的{request.accommodation}酒店"
-            hotel_response = self.hotel_agent.run(hotel_query)
+            hotel_response = self._run_supplemental_search(self.hotel_agent, hotel_query, has_custom_requirements)
             print(f"酒店搜索结果: {hotel_response[:200]}...\n")
 
             # 步骤4: 行程规划Agent整合信息生成计划
             print("📋 步骤4: 生成行程计划...")
             planner_query = self._build_planner_query(request, attraction_response, weather_response, hotel_response)
-            planner_response = self.planner_agent.run(planner_query)
+            if has_custom_requirements:
+                planner_response = self.llm.invoke([
+                    {"role": "system", "content": PLANNER_AGENT_PROMPT},
+                    {"role": "user", "content": planner_query},
+                ])
+            else:
+                planner_response = self.planner_agent.run(planner_query)
             # 解析最终计划
             trip_plan = self._parse_response(planner_response, request)
 
@@ -281,26 +282,49 @@ class MultiAgentTripPlanner:
             print(f"✅ 旅行计划生成完成!")
             print(f"{'='*60}\n")
             trip_plan = self._apply_preferences_and_budget(trip_plan, request)
+            personalized = has_custom_requirements
 
         except Exception as e:
             print(f"模型方案不可用，改用景点搜索：{type(e).__name__}")
             trip_plan = self._create_fallback_plan(request)
+            if has_custom_requirements:
+                trip_plan.overall_suggestions = (
+                    "本次未能生成包含「其他要求」的行程，以下为通用参考方案。\n"
+                    f"{trip_plan.overall_suggestions}"
+                )
 
-        complete_lodging_and_meals(trip_plan, request)
+        complete_lodging_and_meals(trip_plan, request, preserve_named=personalized)
         fill_reference_estimates(trip_plan, request)
         recalculate_trip_budget(trip_plan, request)
         return trip_plan
+
+    @staticmethod
+    def _run_supplemental_search(agent: SimpleAgent, query: str, allow_missing: bool) -> str:
+        try:
+            return agent.run(query)
+        except Exception:
+            if not allow_missing:
+                raise
+            return "资料暂不可用，请勿编造。"
     
     def _build_attraction_query(self, request: TripRequest) -> str:
         """让景点搜索覆盖所有所选兴趣。"""
         topics = list(dict.fromkeys(INTEREST_SEARCH.get(preference, preference) for preference in request.preferences))
         keywords = "、".join(topics) or "景点"
         budget = f"全团预算为 {request.budget_limit} 元。" if request.budget_limit is not None else ""
-        return (
+        query = (
             f"使用 amap_maps_text_search 工具在{request.city}分别搜索以下主题：{keywords}。"
             f"{budget} 同时保留有代表性的低收费游览选项。"
             "每个主题使用独立的关键词查询，给出景点名称、地址、经纬度和主题。"
         )
+        requirements = (request.free_text_input or "").strip()
+        if requirements:
+            query += (
+                "\n根据以下游客要求补充景点候选。优先单独搜索明确点名的公开地点，"
+                "并考虑想体验或想避开的活动。工具参数只使用公开地名和景点类别，勿提交个人信息。"
+                f"\n游客要求：{json.dumps(requirements, ensure_ascii=False)}"
+            )
+        return query
 
     def _build_planner_query(self, request: TripRequest, attractions: str, weather: str, hotels: str = "") -> str:
         """构建行程规划查询"""
@@ -333,8 +357,15 @@ class MultiAgentTripPlanner:
 5. 返回完整 JSON，使用景点资料中的真实经纬度，不使用示例坐标。
 6. 综合所有已选兴趣，费用较紧时优先安排低收费景点。输出每一天的景点、餐饮、交通和过夜住宿单价。
 """
-        if request.free_text_input:
-            query += f"\n**额外要求:** {request.free_text_input}"
+        requirements = (request.free_text_input or "").strip()
+        if requirements:
+            query += (
+                f"\n**游客的其他要求：** {json.dumps(requirements, ensure_ascii=False)}\n"
+                "把这些要求落实到每日景点及其顺序、交通、住宿或餐饮等对应字段。"
+                "例如指定地点要出现在当天景点中，避开的项目不要安排，节奏要求要反映在景点数量和游览时长中。"
+                "如有要求与预算、日期或可核实的地点信息冲突，在 overall_suggestions 中说明具体冲突和替代安排。"
+                "只描述必要的行程安排，不复述游客提供的个人信息。"
+            )
 
         return query
     
@@ -390,13 +421,17 @@ class MultiAgentTripPlanner:
             raise ValueError("无法解析行程方案") from error
     
     def _apply_preferences_and_budget(self, plan: TripPlan, request: TripRequest) -> TripPlan:
-        missing_meals = any(not any(has_meal(meal) for meal in day.meals) for day in plan.days)
-        missing_hotel = any(not has_hotel(day.hotel) for day in plan.days[:-1])
         preferred = self._search_preferences(request)
         current_matches = self._label_preferences(plan, preferred)
-        missing_interests = any(spots and preference not in current_matches for preference, spots in preferred.items())
         fill_reference_estimates(plan, request)
         recalculate_trip_budget(plan, request)
+        if (request.free_text_input or "").strip():
+            # 通用候选无法核对自由文本约束。保留个性化安排，照常计算并显示预算差额。
+            return plan
+
+        missing_meals = any(not any(has_meal(meal) for meal in day.meals) for day in plan.days)
+        missing_hotel = any(not has_hotel(day.hotel) for day in plan.days[:-1])
+        missing_interests = any(spots and preference not in current_matches for preference, spots in preferred.items())
         over_budget = request.budget_limit is not None and plan.budget.total > request.budget_limit
         incomplete_plan = missing_meals or missing_hotel
         if not incomplete_plan and not missing_interests and not over_budget:

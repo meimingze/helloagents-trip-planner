@@ -101,16 +101,18 @@ def preserve_recommendations(original: TripPlan, replacement: TripPlan) -> None:
         target.meals = named_meals + [meal for meal in target.meals if meal.type not in known_types]
 
 
-def complete_lodging_and_meals(plan: TripPlan, request: TripRequest) -> int:
+def complete_lodging_and_meals(plan: TripPlan, request: TripRequest, *, preserve_named: bool = False) -> int:
     """从实际地点补齐缺失的建议，保留原有具体酒店及餐厅。"""
+    keep_hotel = has_hotel if preserve_named else is_concrete_hotel
+    keep_meal = has_meal if preserve_named else is_concrete_meal
     nights = plan.days[:-1]
-    missing_hotel = any(not is_concrete_hotel(day.hotel) for day in nights)
+    missing_hotel = any(not keep_hotel(day.hotel) for day in nights)
     missing_days = [
         day for day in plan.days
-        if any(not any(meal.type == kind and is_concrete_meal(meal) for meal in day.meals) for kind in MEAL_LABELS)
+        if any(not any(meal.type == kind and keep_meal(meal) for meal in day.meals) for kind in MEAL_LABELS)
     ]
     missing_meals = {kind for day in missing_days for kind in MEAL_LABELS
-                     if not any(meal.type == kind and is_concrete_meal(meal) for meal in day.meals)}
+                     if not any(meal.type == kind and keep_meal(meal) for meal in day.meals)}
     if not missing_hotel and not missing_meals:
         return 0
 
@@ -167,18 +169,18 @@ def complete_lodging_and_meals(plan: TripPlan, request: TripRequest) -> int:
     if lodging_choices:
         lodging = min(lodging_choices, key=lambda item: distance(item, hotel_anchor)) if hotel_anchor else lodging_choices[0]
         for day in nights:
-            if not is_concrete_hotel(day.hotel):
+            if not keep_hotel(day.hotel):
                 day.hotel = Hotel(name=lodging.name, address=lodging.address, location=lodging.location,
                                   poi_id=lodging.id, type=lodging.type or request.accommodation)
                 added += 1
 
     for day in missing_days:
         existing = {meal.type: meal for meal in day.meals if meal.type in MEAL_LABELS}
-        used = {meal.name for meal in existing.values() if is_concrete_meal(meal)}
+        used = {meal.name for meal in existing.values() if keep_meal(meal)}
         meals = []
         for kind, label in MEAL_LABELS.items():
             current = existing.get(kind)
-            if is_concrete_meal(current):
+            if keep_meal(current):
                 meals.append(current)
                 continue
             meal_index = {"breakfast": 0, "lunch": (len(day.attractions) - 1) // 2, "dinner": -1}[kind]

@@ -332,6 +332,48 @@ class AccountFlowTests(TestCase):
         matched = [spot for day in revised.days for spot in day.attractions if spot.poi_id == "gallery"]
         self.assertEqual(matched[0].matched_preferences, ["艺术"])
 
+    def test_custom_requirements_reach_poi_search_and_survive_budget_and_meal_repairs(self):
+        requirements = "一定要去良渚博物院，午餐只吃素食"
+        request = TripRequest(**{**TRIP, "budget_limit": 80, "free_text_input": requirements})
+        model_plan = StubPlanner().plan_trip(request)
+        day = model_plan.days[0]
+        day.attractions[0].name = "良渚博物院"
+        day.meals[0].name = "素食餐厅"
+        planner = MultiAgentTripPlanner.__new__(MultiAgentTripPlanner)
+        planner.llm = Mock()
+        planner.llm.invoke.return_value = model_plan.model_dump_json()
+        planner.weather_agent = Mock()
+        planner.weather_agent.run.side_effect = RuntimeError("天气服务不可用")
+        planner.hotel_agent = Mock()
+        planner.hotel_agent.run.return_value = "无住宿需求"
+        attraction_agent = Mock()
+        attraction_agent.run.return_value = "良渚博物院，杭州余杭"
+
+        with patch.object(planner, "_new_attraction_agent", return_value=attraction_agent), \
+             patch.object(planner, "_create_fallback_plan") as fallback, \
+             patch("app.services.trip_places.search_city_pois", return_value=[]):
+            plan = planner.plan_trip(request)
+
+        self.assertIn(requirements, attraction_agent.run.call_args.args[0])
+        prompt = planner.llm.invoke.call_args.args[0][-1]["content"]
+        self.assertIn(requirements, prompt)
+        self.assertIn("良渚博物院，杭州余杭", prompt)
+        fallback.assert_not_called()
+        self.assertEqual(plan.days[0].attractions[0].name, "良渚博物院")
+        self.assertEqual(next(meal.name for meal in plan.days[0].meals if meal.type == "lunch"), "素食餐厅")
+        self.assertGreater(plan.budget.total, request.budget_limit)
+
+    def test_custom_requirements_fallback_tells_user_they_were_not_applied(self):
+        request = TripRequest(**{**TRIP, "free_text_input": "私人行程要求"})
+        planner = MultiAgentTripPlanner.__new__(MultiAgentTripPlanner)
+        with patch.object(planner, "_new_attraction_agent", side_effect=RuntimeError), \
+             patch.object(planner, "_create_fallback_plan", return_value=StubPlanner().plan_trip(request)), \
+             patch("app.agents.trip_planner_agent.complete_lodging_and_meals"):
+            plan = planner.plan_trip(request)
+
+        self.assertIn("未能生成包含「其他要求」的行程", plan.overall_suggestions)
+        self.assertNotIn(request.free_text_input, plan.overall_suggestions)
+
     def test_driving_plan_fills_missing_night_and_meals_from_city_pois(self):
         request = TripRequest(**{
             **TRIP, "end_date": "2027-01-03", "travel_days": 2, "transportation": "自驾",
