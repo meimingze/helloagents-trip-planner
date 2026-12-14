@@ -1,5 +1,5 @@
 <template>
-  <section class="account-page" aria-labelledby="history-title">
+  <section ref="motionRoot" class="account-page" aria-labelledby="history-title">
     <div class="account-heading">
       <h1 id="history-title">行程历史</h1>
       <router-link to="/#trip-planner">规划新行程</router-link>
@@ -41,12 +41,17 @@
 
 <script setup lang="ts">
 import axios from 'axios'
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, watch } from 'vue'
+import { gsap } from 'gsap'
 import { message } from 'ant-design-vue'
 import apiClient, { apiError } from '@/services/api'
 import { account } from '@/services/accounts'
+import { useViewMotion } from '@/utils/viewMotion'
 import type { Page, TripSummary } from '@/types'
 
+const { motionRoot, animate } = useViewMotion(select => {
+  gsap.from(select('.account-heading'), { y: 10, opacity: 0.65, duration: 0.34, ease: 'power2.out', clearProps: 'transform,opacity' })
+})
 const trips = ref<TripSummary[]>([])
 const page = ref(1)
 const hasMore = ref(false)
@@ -97,4 +102,13 @@ async function remove(id: number) {
 }
 
 onMounted(() => load(1))
+
+watch(trips, items => {
+  if (!items.length || loading.value) return
+  animate(select => {
+    gsap.from(select('.account-item').slice(0, 10), {
+      y: 8, opacity: 0.6, duration: 0.28, stagger: 0.035, ease: 'power2.out', clearProps: 'transform,opacity'
+    })
+  })
+}, { flush: 'post' })
 </script>

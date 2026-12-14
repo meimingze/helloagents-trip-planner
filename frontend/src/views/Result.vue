@@ -1,5 +1,5 @@
 <template>
-  <div class="result-container">
+  <div ref="motionRoot" class="result-container">
     <!-- 页面头部 -->
     <div class="page-header">
       <a-button class="back-button" size="large" @click="goBack">
@@ -349,6 +349,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { gsap } from 'gsap'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { message } from 'ant-design-vue'
@@ -361,7 +362,9 @@ import apiClient, { apiError } from '@/services/api'
 import { account } from '@/services/accounts'
 import { recalculateTripBudget } from '@/services/tripBudget'
 import { setTripDraft } from '@/services/tripDraft'
+import { useViewMotion } from '@/utils/viewMotion'
 
+const { motionRoot, animate } = useViewMotion()
 const router = useRouter()
 const route = useRoute()
 const historyId = typeof route.params.id === 'string' ? route.params.id : null
@@ -460,7 +463,14 @@ async function loadPlan() {
   if (mounted && tripPlan.value) {
     void loadAttractionPhotos()
     await nextTick()
-    if (mounted) void initMap()
+    if (mounted) {
+      void initMap()
+      animate(select => {
+        gsap.from(select('.trip-heading, .trip-stats > div'), {
+          y: 10, opacity: 0.72, duration: 0.36, stagger: 0.045, ease: 'power2.out', clearProps: 'transform,opacity'
+        })
+      })
+    }
   }
 }
 

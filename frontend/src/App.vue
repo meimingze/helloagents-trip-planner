@@ -2,6 +2,7 @@
   <router-view v-slot="{ Component, route }">
     <component v-if="route.meta.admin" :is="Component" :signing-out="signingOut" @logout="logout" />
     <div v-else class="app-shell">
+      <TravelEffects />
       <header class="site-header">
         <router-link to="/" class="site-brand"><CompassOutlined /> 智能旅行助手</router-link>
         <nav class="account-nav" aria-label="账号导航">
@@ -30,6 +31,7 @@ import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { account, signOut } from '@/services/accounts'
 import { apiError } from '@/services/api'
+import TravelEffects from '@/components/TravelEffects.vue'
 
 const router = useRouter()
 const signingOut = ref(false)
@@ -51,7 +53,7 @@ async function logout() {
 #app {
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
 }
-.app-shell { min-height: 100vh; background: #f8f6f1; }
+.app-shell { position: relative; isolation: isolate; min-height: 100vh; background: #f8f6f1; }
 .site-header {
   width: min(1200px, calc(100% - 48px));
   margin: 0 auto;

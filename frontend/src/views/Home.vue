@@ -1,9 +1,11 @@
 <template>
-  <div class="travel-home">
+  <div ref="motionRoot" class="travel-home">
     <section class="hero" aria-labelledby="home-title">
       <div class="hero-copy">
         <p class="hero-label"><CompassOutlined /> AI 旅行规划</p>
-        <h1 id="home-title">下一站，去哪里？</h1>
+        <h1 id="home-title" :aria-label="heroTitle">
+          <span v-for="(character, index) in heroTitle" :key="index" class="hero-letter" aria-hidden="true">{{ character }}</span>
+        </h1>
         <p class="hero-description">选好目的地和日期，把景点、住宿与路线排进一份行程。</p>
         <a href="#trip-planner" class="hero-link">开始规划 <ArrowDownOutlined /></a>
       </div>
@@ -12,7 +14,7 @@
     <section id="trip-planner" class="planner" aria-labelledby="planner-title">
       <div class="planner-heading">
         <div><h2 id="planner-title">{{ draft ? '调整规划条件' : '规划你的旅行' }}</h2><p>选择一座城市和 1 至 {{ MAX_TRAVEL_DAYS }} 天的日期，再填写人数与全团预算。</p></div>
-        <span v-if="formData.start_date && formData.end_date" class="day-count">{{ travelDays }} 天</span>
+        <span v-if="formData.start_date && formData.end_date" class="day-count"><span :key="travelDays" class="day-count-value">{{ travelDays }}</span> 天</span>
       </div>
 
       <a-config-provider :theme="{ token: { colorPrimary: '#a5442b', borderRadius: 10, controlHeightLG: 48 } }">
@@ -98,12 +100,14 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { gsap } from 'gsap'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { ArrowDownOutlined, ArrowRightOutlined, CompassOutlined, EnvironmentOutlined } from '@ant-design/icons-vue'
 import { generateTripPlan } from '@/services/api'
 import { account } from '@/services/accounts'
 import { takeTripDraft } from '@/services/tripDraft'
+import { useViewMotion } from '@/utils/viewMotion'
 import type { TripFormData } from '@/types'
 import dayjs, { type Dayjs } from 'dayjs'
 
@@ -115,6 +119,15 @@ type TripFormState = Omit<TripFormData, 'start_date' | 'end_date' | 'travel_days
 }
 
 const router = useRouter()
+const heroTitle = '下一站，去哪里？'
+const { motionRoot } = useViewMotion(select => {
+  const entrance = gsap.timeline({ defaults: { ease: 'power2.out', clearProps: 'transform,opacity' } })
+  entrance.from(select('.hero-label'), { y: 8, opacity: 0.45, duration: 0.35 }, 0)
+  entrance.from(select('.hero-letter'), { y: 20, opacity: 0.22, duration: 0.5, stagger: 0.038 }, 0.04)
+  entrance.from(select('.hero-description, .hero-link'), { y: 9, opacity: 0.55, duration: 0.38, stagger: 0.07 }, 0.25)
+  entrance.from(select('.planner'), { y: 14, duration: 0.52 }, 0.16)
+  entrance.from(select('.destination'), { y: 10, opacity: 0.65, duration: 0.34, stagger: 0.07 }, 0.32)
+})
 const MAX_TRAVEL_DAYS = 30
 const draft = takeTripDraft()
 const loading = ref(false)
@@ -282,6 +295,7 @@ async function handleSubmit() {
 .planner-heading h2, .inspiration h2 { margin: 0 0 8px; color: var(--ink); font-size: 24px; font-weight: 700; }
 .planner-heading p { margin: 0; color: var(--muted); line-height: 1.6; }
 .day-count { flex: none; border-radius: 30px; padding: 6px 12px; color: #3e5846; background: #edf3eb; }
+.hero-letter, .day-count-value { display: inline-block; }
 .travel-dates { display: grid; grid-template-columns: 1.35fr 1fr 1fr; gap: 16px; }
 .preference-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .preference-grid :deep(.ant-input-number-group-wrapper) { width: 100%; }
@@ -320,6 +334,15 @@ async function handleSubmit() {
 .destination strong { margin-bottom: 4px; font-size: 16px; }
 .destination-note { color: var(--muted); font-size: 13px; }
 .destination > .anticon { color: var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  .day-count-value, .preferences[open] .preferences-content { animation: reveal-detail 260ms ease-out; }
+  .destination > .anticon { transition: transform 180ms ease-out; }
+  .destination:hover:not(:disabled) > .anticon { transform: translateX(3px); }
+}
+@keyframes reveal-detail {
+  from { transform: translateY(5px); opacity: 0.55; }
+  to { transform: translateY(0); opacity: 1; }
+}
 .hero-link:focus-visible, summary:focus-visible, .destination:focus-visible { outline: 2px solid #b95d41; outline-offset: 3px; }
 
 @media (max-width: 760px) {

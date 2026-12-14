@@ -1,5 +1,5 @@
 <template>
-  <section class="account-page auth-page" aria-labelledby="account-title">
+  <section ref="motionRoot" class="account-page auth-page" aria-labelledby="account-title">
     <div class="account-panel">
       <h1 id="account-title">{{ registering ? '创建账号' : '登录' }}</h1>
       <p>登录后生成的行程会自动保存到行程历史。</p>
@@ -30,10 +30,15 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
+import { gsap } from 'gsap'
 import { useRoute, useRouter } from 'vue-router'
 import { signIn } from '@/services/accounts'
 import { apiError } from '@/services/api'
+import { useViewMotion } from '@/utils/viewMotion'
 
+const { motionRoot } = useViewMotion(select => {
+  gsap.from(select('.account-panel'), { y: 12, opacity: 0.6, duration: 0.38, ease: 'power2.out', clearProps: 'transform,opacity' })
+})
 const route = useRoute()
 const router = useRouter()
 const registering = computed(() => route.name === 'Register')
