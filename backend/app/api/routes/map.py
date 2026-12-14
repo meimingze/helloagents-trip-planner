@@ -1,5 +1,6 @@
 """地图服务API路由"""
 
+from logging import getLogger
 from fastapi import APIRouter, HTTPException, Query
 from typing import Optional
 from ...models.schemas import (
@@ -12,6 +13,7 @@ from ...models.schemas import (
 from ...services.amap_service import get_amap_service
 
 router = APIRouter(prefix="/map", tags=["地图服务"])
+logger = getLogger(__name__)
 
 
 @router.get(
@@ -50,11 +52,8 @@ async def search_poi(
         )
         
     except Exception as e:
-        print(f"❌ POI搜索失败: {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"POI搜索失败: {str(e)}"
-        )
+        logger.warning("POI 搜索失败 (%s)", type(e).__name__)
+        raise HTTPException(status_code=500, detail="POI 搜索失败") from None
 
 
 @router.get(
@@ -89,11 +88,8 @@ async def get_weather(
         )
         
     except Exception as e:
-        print(f"❌ 天气查询失败: {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"天气查询失败: {str(e)}"
-        )
+        logger.warning("天气查询失败 (%s)", type(e).__name__)
+        raise HTTPException(status_code=500, detail="天气查询失败") from None
 
 
 @router.post(
@@ -132,11 +128,8 @@ async def plan_route(request: RouteRequest):
         )
         
     except Exception as e:
-        print(f"❌ 路线规划失败: {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"路线规划失败: {str(e)}"
-        )
+        logger.warning("路线规划失败 (%s)", type(e).__name__)
+        raise HTTPException(status_code=500, detail="路线规划失败") from None
 
 
 @router.get(
@@ -156,8 +149,6 @@ async def health_check():
             "mcp_tools_count": len(service.mcp_tool._available_tools)
         }
     except Exception as e:
-        raise HTTPException(
-            status_code=503,
-            detail=f"服务不可用: {str(e)}"
-        )
+        logger.warning("地图服务检查失败 (%s)", type(e).__name__)
+        raise HTTPException(status_code=503, detail="地图服务暂不可用") from None
 

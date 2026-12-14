@@ -1,9 +1,26 @@
 """高德地图MCP服务封装"""
 
+import json
+from logging import getLogger
 from typing import List, Dict, Any, Optional
 from hello_agents.tools import MCPTool
 from ..config import get_settings
 from ..models.schemas import Location, POIInfo, WeatherInfo
+from .trip_privacy import redact_personal_data, redact_text_values
+
+logger = getLogger(__name__)
+
+
+class AmapMCPTool(MCPTool):
+    def run(self, parameters: dict) -> str:
+        # 展开的地图工具也通过这个方法发起请求。
+        result = super().run(redact_text_values(parameters))
+        heading, separator, body = result.partition("\n")
+        try:
+            data = json.loads(body)
+        except ValueError:
+            return redact_personal_data(result)
+        return heading + separator + json.dumps(redact_text_values(data), ensure_ascii=False)
 
 # 全局MCP工具实例
 _amap_mcp_tool = None
@@ -25,7 +42,7 @@ def get_amap_mcp_tool() -> MCPTool:
             raise ValueError("高德地图API Key未配置,请在.env文件中设置AMAP_API_KEY")
         
         # 创建MCP工具
-        _amap_mcp_tool = MCPTool(
+        _amap_mcp_tool = AmapMCPTool(
             name="amap",
             description="高德地图服务,支持POI搜索、路线规划、天气查询等功能",
             # amap-mcp-server 0.1.11 使用的 MCP 1.8.1 仍需要 Pydantic 的 eval_type_backport。
@@ -69,7 +86,7 @@ class AmapService:
         """
         try:
             # 调用MCP工具
-            result = self.mcp_tool.run({
+            self.mcp_tool.run({
                 "action": "call_tool",
                 "tool_name": "maps_text_search",
                 "arguments": {
@@ -82,13 +99,11 @@ class AmapService:
             # 解析结果
             # 注意: MCP工具返回的是字符串,需要解析
             # 这里简化处理,实际应该解析JSON
-            print(f"POI搜索结果: {result[:200]}...")  # 打印前200字符
-            
             # TODO: 解析实际的POI数据
             return []
             
         except Exception as e:
-            print(f"❌ POI搜索失败: {str(e)}")
+            logger.warning("POI 搜索失败 (%s)", type(e).__name__)
             return []
     
     def get_weather(self, city: str) -> List[WeatherInfo]:
@@ -103,7 +118,7 @@ class AmapService:
         """
         try:
             # 调用MCP工具
-            result = self.mcp_tool.run({
+            self.mcp_tool.run({
                 "action": "call_tool",
                 "tool_name": "maps_weather",
                 "arguments": {
@@ -111,13 +126,11 @@ class AmapService:
                 }
             })
             
-            print(f"天气查询结果: {result[:200]}...")
-            
             # TODO: 解析实际的天气数据
             return []
             
         except Exception as e:
-            print(f"❌ 天气查询失败: {str(e)}")
+            logger.warning("天气查询失败 (%s)", type(e).__name__)
             return []
     
     def plan_route(
@@ -171,19 +184,17 @@ class AmapService:
                     arguments["destination_city"] = destination_city
             
             # 调用MCP工具
-            result = self.mcp_tool.run({
+            self.mcp_tool.run({
                 "action": "call_tool",
                 "tool_name": tool_name,
                 "arguments": arguments
             })
             
-            print(f"路线规划结果: {result[:200]}...")
-            
             # TODO: 解析实际的路线数据
             return {}
             
         except Exception as e:
-            print(f"❌ 路线规划失败: {str(e)}")
+            logger.warning("路线规划失败 (%s)", type(e).__name__)
             return {}
     
     def geocode(self, address: str, city: Optional[str] = None) -> Optional[Location]:
@@ -202,19 +213,17 @@ class AmapService:
             if city:
                 arguments["city"] = city
 
-            result = self.mcp_tool.run({
+            self.mcp_tool.run({
                 "action": "call_tool",
                 "tool_name": "maps_geo",
                 "arguments": arguments
             })
 
-            print(f"地理编码结果: {result[:200]}...")
-
             # TODO: 解析实际的坐标数据
             return None
 
         except Exception as e:
-            print(f"❌ 地理编码失败: {str(e)}")
+            logger.warning("地理编码失败 (%s)", type(e).__name__)
             return None
 
     def get_poi_detail(self, poi_id: str) -> Dict[str, Any]:
@@ -236,10 +245,7 @@ class AmapService:
                 }
             })
 
-            print(f"POI详情结果: {result[:200]}...")
-
             # 解析结果并提取图片
-            import json
             import re
 
             # 尝试从结果中提取JSON
@@ -251,7 +257,7 @@ class AmapService:
             return {"raw": result}
 
         except Exception as e:
-            print(f"❌ 获取POI详情失败: {str(e)}")
+            logger.warning("获取 POI 详情失败 (%s)", type(e).__name__)
             return {}
 
 

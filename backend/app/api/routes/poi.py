@@ -1,12 +1,15 @@
 """POI相关API路由"""
 
+from logging import getLogger
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from typing import List, Optional
 from ...services.amap_service import get_amap_service
+from ...services.trip_privacy import redact_personal_data
 from ...services.unsplash_service import get_unsplash_service
 
 router = APIRouter(prefix="/poi", tags=["POI"])
+logger = getLogger(__name__)
 
 
 class POIDetailResponse(BaseModel):
@@ -45,11 +48,8 @@ async def get_poi_detail(poi_id: str):
         )
         
     except Exception as e:
-        print(f"❌ 获取POI详情失败: {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"获取POI详情失败: {str(e)}"
-        )
+        logger.warning("获取 POI 详情失败 (%s)", type(e).__name__)
+        raise HTTPException(status_code=500, detail="获取 POI 详情失败") from None
 
 
 @router.get(
@@ -79,11 +79,8 @@ async def search_poi(keywords: str, city: str = "北京"):
         }
 
     except Exception as e:
-        print(f"❌ 搜索POI失败: {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"搜索POI失败: {str(e)}"
-        )
+        logger.warning("搜索 POI 失败 (%s)", type(e).__name__)
+        raise HTTPException(status_code=500, detail="搜索 POI 失败") from None
 
 
 @router.get(
@@ -102,6 +99,7 @@ async def get_attraction_photo(name: str):
         图片URL
     """
     try:
+        name = redact_personal_data(name)
         unsplash_service = get_unsplash_service()
 
         # 搜索景点图片
@@ -121,9 +119,6 @@ async def get_attraction_photo(name: str):
         }
 
     except Exception as e:
-        print(f"❌ 获取景点图片失败: {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"获取景点图片失败: {str(e)}"
-        )
+        logger.warning("获取景点图片失败 (%s)", type(e).__name__)
+        raise HTTPException(status_code=500, detail="获取景点图片失败") from None
 

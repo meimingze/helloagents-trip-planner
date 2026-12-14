@@ -1,16 +1,30 @@
 """FastAPI主应用"""
 
 import os
+from logging import Filter, LogRecord, getLogger
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from ..config import get_settings, validate_config, print_config
 from ..storage import init_database
 from .routes import accounts, admin, trip, poi, map as map_routes
+
+
+class AccessLogPrivacyFilter(Filter):
+    def filter(self, record: LogRecord) -> bool:
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            address, method, target, version, status = record.args
+            if isinstance(target, str):
+                # Uvicorn 的默认访问日志包含完整查询字符串。
+                record.args = (address, method, target.partition("?")[0], version, status)
+        return True
+
+
+access_logger = getLogger("uvicorn.access")
+access_logger.addFilter(AccessLogPrivacyFilter())
 
 # 获取配置
 settings = get_settings()
@@ -46,7 +60,8 @@ app.include_router(admin.router, prefix="/api")
 async def handle_validation_error(request: Request, error: RequestValidationError):
     if request.url.path in {"/api/auth/register", "/api/auth/login"}:
         return JSONResponse(status_code=422, content={"detail": "请检查用户名格式和密码长度（12–128 个字符）"})
-    return await request_validation_exception_handler(request, error)
+    details = [{"loc": item["loc"], "msg": item["msg"], "type": item["type"]} for item in error.errors()]
+    return JSONResponse(status_code=422, content={"detail": details}, headers={"Cache-Control": "no-store"})
 
 
 @app.on_event("startup")

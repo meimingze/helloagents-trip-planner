@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 from datetime import date, timedelta
+from logging import LogRecord
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -9,13 +10,15 @@ from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
-from app.api.main import app
+from app.api.main import AccessLogPrivacyFilter, app
 from app.auth import COOKIE_NAME
 from app.config import get_settings
 from app.agents.trip_planner_agent import MultiAgentTripPlanner
 from app.models.schemas import Attraction, DayPlan, Hotel, Location, Meal, POIInfo, TripPlan, TripRequest
+from app.services.amap_service import AmapMCPTool, MCPTool
 from app.services.trip_budget import recalculate_trip_budget
 from app.services.trip_places import complete_lodging_and_meals
+from app.services.trip_privacy import REDACTED
 from app.storage import database, trip_values
 from create_admin import main as create_admin
 
@@ -342,14 +345,14 @@ class AccountFlowTests(TestCase):
         planner = MultiAgentTripPlanner.__new__(MultiAgentTripPlanner)
         planner.llm = Mock()
         planner.llm.invoke.return_value = model_plan.model_dump_json()
-        planner.weather_agent = Mock()
-        planner.weather_agent.run.side_effect = RuntimeError("天气服务不可用")
-        planner.hotel_agent = Mock()
-        planner.hotel_agent.run.return_value = "无住宿需求"
+        weather_agent = Mock()
+        weather_agent.run.side_effect = RuntimeError("天气服务不可用")
+        hotel_agent = Mock()
+        hotel_agent.run.return_value = "无住宿需求"
         attraction_agent = Mock()
         attraction_agent.run.return_value = "良渚博物院，杭州余杭"
 
-        with patch.object(planner, "_new_attraction_agent", return_value=attraction_agent), \
+        with patch.object(planner, "_new_map_agent", side_effect=[attraction_agent, weather_agent, hotel_agent]), \
              patch.object(planner, "_create_fallback_plan") as fallback, \
              patch("app.services.trip_places.search_city_pois", return_value=[]):
             plan = planner.plan_trip(request)
@@ -366,13 +369,109 @@ class AccountFlowTests(TestCase):
     def test_custom_requirements_fallback_tells_user_they_were_not_applied(self):
         request = TripRequest(**{**TRIP, "free_text_input": "私人行程要求"})
         planner = MultiAgentTripPlanner.__new__(MultiAgentTripPlanner)
-        with patch.object(planner, "_new_attraction_agent", side_effect=RuntimeError), \
+        with patch.object(planner, "_new_map_agent", side_effect=RuntimeError), \
              patch.object(planner, "_create_fallback_plan", return_value=StubPlanner().plan_trip(request)), \
              patch("app.agents.trip_planner_agent.complete_lodging_and_meals"):
             plan = planner.plan_trip(request)
 
         self.assertIn("未能生成包含「其他要求」的行程", plan.overall_suggestions)
         self.assertNotIn(request.free_text_input, plan.overall_suggestions)
+
+    def test_model_context_is_isolated_and_filters_personal_information(self):
+        phone, email, identity = "138 0013 8000", "demo@example.com", "11010519491231002X"
+        first = TripRequest(**{
+            **TRIP, "free_text_input": f"姓名：示例小明，住址：示例街1号，{phone}，{email}，{identity}，希望少走路",
+        })
+        second = TripRequest(**{**TRIP, "city": "成都"})
+        planner = MultiAgentTripPlanner.__new__(MultiAgentTripPlanner)
+        planner.amap_tool = Mock()
+        planner.amap_tool.get_expanded_tools.return_value = []
+        planner.llm = Mock()
+        planner.llm.invoke.side_effect = [
+            "景点资料", "天气资料", "住宿资料", StubPlanner().plan_trip(first).model_dump_json(),
+            "景点资料", "天气资料", "住宿资料", StubPlanner().plan_trip(second).model_dump_json(),
+        ]
+        with patch("app.services.trip_places.search_city_pois", return_value=[]):
+            planner.plan_trip(first)
+            planner.plan_trip(second)
+
+        calls = [call.args[0] for call in planner.llm.invoke.call_args_list]
+        self.assertEqual(len(calls), 8)
+        first_context = str(calls[:4])
+        self.assertIn("希望少走路", first_context)
+        self.assertIn(REDACTED, first_context)
+        for private_value in (phone, email, identity, "示例小明", "示例街1号"):
+            self.assertNotIn(private_value, first_context)
+        self.assertNotIn("杭州", str(calls[4:]))
+        self.assertNotIn("希望少走路", str(calls[4:]))
+
+    def test_map_tool_filters_nested_outbound_arguments(self):
+        tool = AmapMCPTool.__new__(AmapMCPTool)
+        with patch.object(MCPTool, "run", return_value="景区电话：010-12345678") as outbound:
+            result = tool.run({
+                "tool_name": "maps_text_search",
+                "arguments": {"keywords": "博物馆 demo@example.com", "city": "杭州"},
+            })
+        self.assertEqual(outbound.call_args.args[0]["arguments"], {
+            "keywords": f"博物馆 {REDACTED}", "city": "杭州",
+        })
+        self.assertNotIn("010-12345678", result)
+
+    def test_generated_and_edited_history_filters_personal_information(self):
+        self.client.post("/api/auth/register", json={"username": "privacy-test", "password": PASSWORD}, headers=WRITE_HEADERS)
+        private_value = "demo@example.com"
+        model_plan = StubPlanner().plan_trip(TripRequest(**TRIP))
+        model_plan.overall_suggestions = f"联系人：示例姓名，邮箱 {private_value}，建议少走路"
+        with patch("app.api.routes.trip.get_trip_planner_agent", return_value=Mock(plan_trip=Mock(return_value=model_plan))):
+            response = self.client.post("/api/trip/plan", json={**TRIP, "free_text_input": private_value}, headers=WRITE_HEADERS)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn(private_value, response.text)
+        self.assertIn("建议少走路", response.json()["data"]["overall_suggestions"])
+        result = response.json()
+        trip_id = result["history_id"]
+        result["data"]["days"][0]["description"] = "手机 13800138000，参观博物馆"
+        edit = self.client.put(f"/api/history/{trip_id}", json=result["data"], headers=WRITE_HEADERS)
+        self.assertEqual(edit.status_code, 204)
+        with database() as connection:
+            stored = connection.execute("SELECT plan_json FROM trips WHERE id = ?", (trip_id,)).fetchone()[0]
+        self.assertNotIn(private_value, stored)
+        self.assertNotIn("示例姓名", stored)
+        self.assertNotIn("13800138000", stored)
+        self.assertIn("参观博物馆", stored)
+
+    def test_signed_in_user_can_generate_without_saving_to_history(self):
+        self.client.post("/api/auth/register", json={"username": "temporary-trip", "password": PASSWORD}, headers=WRITE_HEADERS)
+        response = self.client.post("/api/trip/plan?save_to_history=false", json=TRIP, headers=WRITE_HEADERS)
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()["history_id"])
+        self.assertTrue(response.json()["data"]["days"])
+        self.assertEqual(self.client.get("/api/history").json()["items"], [])
+
+    def test_validation_error_omits_private_field_input(self):
+        private_value = "demo@example.com"
+        response = self.client.post("/api/trip/plan", json={**TRIP, "party_size": private_value})
+        self.assertEqual(response.status_code, 422)
+        self.assertNotIn(private_value, response.text)
+        self.assertEqual(response.json()["detail"][0]["loc"], ["body", "party_size"])
+
+    def test_private_data_is_excluded_from_error_and_access_logs(self):
+        private_value = "demo@example.com"
+        planner = Mock()
+        planner.plan_trip.side_effect = RuntimeError(private_value)
+        with patch("app.api.routes.trip.get_trip_planner_agent", return_value=planner), \
+             self.assertLogs("app.api.routes.trip", level="ERROR") as logs:
+            response = self.client.post("/api/trip/plan", json=TRIP)
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn(private_value, response.text)
+        self.assertNotIn(private_value, "\n".join(logs.output))
+
+        access = LogRecord(
+            "uvicorn.access", 20, "", 0, '%s - "%s %s HTTP/%s" %d',
+            ("127.0.0.1:1234", "GET", f"/api/poi/search?keywords={private_value}", "1.1", 200), None,
+        )
+        self.assertTrue(AccessLogPrivacyFilter().filter(access))
+        self.assertIn("GET /api/poi/search HTTP/1.1", access.getMessage())
+        self.assertNotIn(private_value, access.getMessage())
 
     def test_driving_plan_fills_missing_night_and_meals_from_city_pois(self):
         request = TripRequest(**{

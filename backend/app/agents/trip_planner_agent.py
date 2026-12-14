@@ -4,6 +4,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from itertools import zip_longest
+from logging import getLogger
 from math import ceil
 
 from hello_agents import SimpleAgent
@@ -12,6 +13,7 @@ from ..services.llm_service import get_llm
 from ..models.schemas import TripRequest, TripPlan, DayPlan, Attraction
 from ..services.trip_budget import recalculate_trip_budget
 from ..services.trip_estimates import fill_reference_estimates, reference_costs, ticket_allowance
+from ..services.trip_privacy import redact_personal_data, sanitize_trip_request
 from ..services.trip_places import (
     POI_PAGE_SIZE, complete_lodging_and_meals, has_hotel, has_meal, preserve_recommendations, search_city_pois,
 )
@@ -24,6 +26,7 @@ INTEREST_SEARCH = {
     "艺术": "美术馆",
     "休闲": "公园",
 }
+logger = getLogger(__name__)
 
 # ============ Agent提示词 ============
 
@@ -168,61 +171,15 @@ class MultiAgentTripPlanner:
     """多智能体旅行规划系统"""
 
     def __init__(self):
-        """初始化多智能体系统"""
-        print("🔄 开始初始化多智能体旅行规划系统...")
+        """只共享模型客户端和地图连接配置。"""
+        self.llm = get_llm()
+        self.amap_tool = get_amap_mcp_tool()
 
-        try:
-            self.llm = get_llm()
-
-            # 创建共享的MCP工具(只创建一次)
-            print("  - 创建共享MCP工具...")
-            self.amap_tool = get_amap_mcp_tool()
-            self.amap_tool.expandable = True
-
-            # 创建景点搜索Agent
-            print("  - 创建景点搜索Agent...")
-            self.attraction_agent = self._new_attraction_agent()
-
-            # 创建天气查询Agent
-            print("  - 创建天气查询Agent...")
-            self.weather_agent = SimpleAgent(
-                name="天气查询专家",
-                llm=self.llm,
-                system_prompt=WEATHER_AGENT_PROMPT
-            )
-            self.weather_agent.add_tool(self.amap_tool)
-
-            # 创建酒店推荐Agent
-            print("  - 创建酒店推荐Agent...")
-            self.hotel_agent = SimpleAgent(
-                name="酒店推荐专家",
-                llm=self.llm,
-                system_prompt=HOTEL_AGENT_PROMPT
-            )
-            self.hotel_agent.add_tool(self.amap_tool)
-
-            # 创建行程规划Agent(不需要工具)
-            print("  - 创建行程规划Agent...")
-            self.planner_agent = SimpleAgent(
-                name="行程规划专家",
-                llm=self.llm,
-                system_prompt=PLANNER_AGENT_PROMPT
-            )
-
-            print(f"✅ 多智能体系统初始化成功")
-            print(f"   景点搜索Agent: {len(self.attraction_agent.list_tools())} 个工具")
-            print(f"   天气查询Agent: {len(self.weather_agent.list_tools())} 个工具")
-            print(f"   酒店推荐Agent: {len(self.hotel_agent.list_tools())} 个工具")
-
-        except Exception as e:
-            print(f"❌ 多智能体系统初始化失败: {str(e)}")
-            import traceback
-            traceback.print_exc()
-            raise
-    
-    def _new_attraction_agent(self) -> SimpleAgent:
-        agent = SimpleAgent(name="景点搜索专家", llm=self.llm, system_prompt=ATTRACTION_AGENT_PROMPT)
-        agent.add_tool(self.amap_tool)
+    def _new_map_agent(self, name: str, prompt: str, *tools: str) -> SimpleAgent:
+        agent = SimpleAgent(name=name, llm=self.llm, system_prompt=prompt)
+        for tool in self.amap_tool.get_expanded_tools():
+            if tool.name in tools:
+                agent.add_tool(tool)
         return agent
 
     def plan_trip(self, request: TripRequest) -> TripPlan:
@@ -235,57 +192,37 @@ class MultiAgentTripPlanner:
         Returns:
             旅行计划
         """
+        request = sanitize_trip_request(request)
         has_custom_requirements = bool((request.free_text_input or "").strip())
         personalized = False
         try:
-            print(f"\n{'='*60}")
-            print(f"🚀 开始多智能体协作规划旅行...")
-            print(f"目的地: {request.city}")
-            print(f"日期: {request.start_date} 至 {request.end_date}")
-            print(f"天数: {request.travel_days}天")
-            print(f"偏好: {', '.join(request.preferences) if request.preferences else '无'}")
-            print(f"{'='*60}\n")
-
-            # 步骤1: 景点搜索Agent搜索景点
-            print("📍 步骤1: 搜索景点...")
+            attraction_agent = self._new_map_agent(
+                "景点搜索专家", ATTRACTION_AGENT_PROMPT, "amap_maps_text_search", "amap_maps_search_detail",
+            )
             attraction_query = self._build_attraction_query(request)
-            attraction_agent = self._new_attraction_agent() if has_custom_requirements else self.attraction_agent
-            attraction_response = attraction_agent.run(attraction_query)
-            print("景点搜索完成\n")
+            attraction_response = redact_personal_data(attraction_agent.run(attraction_query))
 
-            # 步骤2: 天气查询Agent查询天气
-            print("🌤️  步骤2: 查询天气...")
+            weather_agent = self._new_map_agent("天气查询专家", WEATHER_AGENT_PROMPT, "amap_maps_weather")
             weather_query = f"请查询{request.city}的天气信息"
-            weather_response = self._run_supplemental_search(self.weather_agent, weather_query, has_custom_requirements)
-            print(f"天气查询结果: {weather_response[:200]}...\n")
+            weather_response = self._run_supplemental_search(weather_agent, weather_query, has_custom_requirements)
 
-            # 步骤3: 酒店推荐Agent搜索酒店
-            print("🏨 步骤3: 搜索酒店...")
+            hotel_agent = self._new_map_agent(
+                "酒店推荐专家", HOTEL_AGENT_PROMPT, "amap_maps_text_search", "amap_maps_search_detail",
+            )
             hotel_query = f"请搜索{request.city}的{request.accommodation}酒店"
-            hotel_response = self._run_supplemental_search(self.hotel_agent, hotel_query, has_custom_requirements)
-            print(f"酒店搜索结果: {hotel_response[:200]}...\n")
+            hotel_response = self._run_supplemental_search(hotel_agent, hotel_query, has_custom_requirements)
 
-            # 步骤4: 行程规划Agent整合信息生成计划
-            print("📋 步骤4: 生成行程计划...")
             planner_query = self._build_planner_query(request, attraction_response, weather_response, hotel_response)
-            if has_custom_requirements:
-                planner_response = self.llm.invoke([
-                    {"role": "system", "content": PLANNER_AGENT_PROMPT},
-                    {"role": "user", "content": planner_query},
-                ])
-            else:
-                planner_response = self.planner_agent.run(planner_query)
-            # 解析最终计划
+            planner_response = self.llm.invoke([
+                {"role": "system", "content": PLANNER_AGENT_PROMPT},
+                {"role": "user", "content": planner_query},
+            ])
             trip_plan = self._parse_response(planner_response, request)
-
-            print(f"{'='*60}")
-            print(f"✅ 旅行计划生成完成!")
-            print(f"{'='*60}\n")
             trip_plan = self._apply_preferences_and_budget(trip_plan, request)
             personalized = has_custom_requirements
 
-        except Exception as e:
-            print(f"模型方案不可用，改用景点搜索：{type(e).__name__}")
+        except Exception as error:
+            logger.warning("模型方案不可用，改用景点搜索 (%s)", type(error).__name__)
             trip_plan = self._create_fallback_plan(request)
             if has_custom_requirements:
                 trip_plan.overall_suggestions = (
@@ -301,7 +238,7 @@ class MultiAgentTripPlanner:
     @staticmethod
     def _run_supplemental_search(agent: SimpleAgent, query: str, allow_missing: bool) -> str:
         try:
-            return agent.run(query)
+            return redact_personal_data(agent.run(query))
         except Exception:
             if not allow_missing:
                 raise

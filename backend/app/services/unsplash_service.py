@@ -1,8 +1,12 @@
 """Unsplash图片服务"""
 
 import requests
+from logging import getLogger
 from typing import List, Optional
 from ..config import get_settings
+from .trip_privacy import redact_personal_data
+
+logger = getLogger(__name__)
 
 class UnsplashService:
     """Unsplash图片服务类"""
@@ -27,7 +31,7 @@ class UnsplashService:
         try:
             url = f"{self.base_url}/search/photos"
             params = {
-                "query": query,
+                "query": redact_personal_data(query),
                 "per_page": per_page,
                 "client_id": self.access_key
             }
@@ -52,7 +56,7 @@ class UnsplashService:
             return photos
             
         except Exception as e:
-            print(f"❌ Unsplash搜索失败: {str(e)}")
+            logger.warning("景点图片搜索失败 (%s)", type(e).__name__)
             return []
     
     def get_photo_url(self, query: str) -> Optional[str]:

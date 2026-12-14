@@ -56,7 +56,11 @@
                   <a-checkbox v-for="interest in interests" :key="interest" :value="interest">{{ interest }}</a-checkbox>
                 </a-checkbox-group>
               </a-form-item>
-              <a-form-item label="其他要求" name="free_text_input">
+              <a-form-item
+                label="其他要求"
+                name="free_text_input"
+                extra="用于本次规划。规划会使用模型和地图服务，请只填写出行需求，例如「少走路」，避免填写联系方式或私人地址。"
+              >
                 <a-textarea v-model:value="formData.free_text_input" :rows="3" placeholder="例如：想去看升旗，或希望路线适合带孩子出行" />
               </a-form-item>
             </div>
@@ -69,7 +73,10 @@
             </a-button>
             <p v-if="loading" class="loading-status" role="status">已等待 {{ elapsedSeconds }} 秒，请保持页面开启。</p>
             <p v-else class="loading-status">
-              <template v-if="account">生成后自动保存到行程历史。</template>
+              <template v-if="account">
+                <a-checkbox v-model:checked="saveToHistory">保存本次行程到历史</a-checkbox>
+                <span v-if="!saveToHistory"> 仅在当前标签页查看</span>
+              </template>
               <template v-else><router-link to="/login">登录</router-link>后可保存规划并在行程历史中查看。</template>
             </p>
           </div>
@@ -111,6 +118,7 @@ const router = useRouter()
 const MAX_TRAVEL_DAYS = 30
 const draft = takeTripDraft()
 const loading = ref(false)
+const saveToHistory = ref(true)
 const elapsedSeconds = ref(0)
 let elapsedTimer: ReturnType<typeof setInterval> | undefined
 let active = true
@@ -183,6 +191,7 @@ async function handleSubmit() {
 
   loading.value = true
   const planningAccount = account.value?.id
+  const shouldSave = Boolean(planningAccount) && saveToHistory.value
   elapsedSeconds.value = 0
   const startedAt = Date.now()
   elapsedTimer = setInterval(() => {
@@ -198,7 +207,7 @@ async function handleSubmit() {
       party_size: partySize,
       budget_limit: budgetLimit,
       travel_days: travelDays.value
-    })
+    }, shouldSave)
     if (!active || planningAccount !== account.value?.id) return
     if (!response.success || !response.data) {
       message.error(response.message || '生成行程失败')
@@ -209,7 +218,7 @@ async function handleSubmit() {
       await router.push({ name: 'HistoryTrip', params: { id: response.history_id } })
       return
     }
-    if (planningAccount) message.warning('登录会话已失效，这次行程暂存在当前标签页')
+    if (shouldSave) message.warning('登录会话已失效，这次行程暂存在当前标签页')
     sessionStorage.setItem('tripPlan', JSON.stringify(response.data))
     await router.push('/result')
   } catch (error: unknown) {

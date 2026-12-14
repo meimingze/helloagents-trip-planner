@@ -6,6 +6,7 @@ import httpx
 
 from ..config import get_settings
 from ..models.schemas import Hotel, Location, Meal, POIInfo, TripPlan, TripRequest
+from .trip_privacy import redact_personal_data
 
 POI_PAGE_SIZE = 25
 MAX_DINING_AREAS = 4
@@ -18,11 +19,11 @@ SNACK_ONLY = ("咖啡", "奶茶", "冷饮", "甜品", "茶艺", "酒吧", "糕�
 def search_city_pois(city: str, keyword: str | None = None, *,
                      types: str | None = None, page: int = 1, near: Location | None = None) -> list[POIInfo]:
     params = {
-        "key": get_settings().amap_api_key, "region": city, "city_limit": "true",
+        "key": get_settings().amap_api_key, "region": redact_personal_data(city), "city_limit": "true",
         "page_size": POI_PAGE_SIZE, "page_num": page,
     }
     if keyword:
-        params["keywords"] = keyword
+        params["keywords"] = redact_personal_data(keyword)
     if types:
         params["types"] = types
     endpoint = "text"

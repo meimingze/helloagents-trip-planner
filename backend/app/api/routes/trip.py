@@ -1,5 +1,6 @@
 """旅行规划API路由"""
 
+from logging import getLogger
 from time import time
 from typing import Annotated
 
@@ -13,9 +14,11 @@ from ...models.schemas import (
 from ...agents.trip_planner_agent import TripPlanningUnavailable, get_trip_planner_agent
 from ...services.trip_budget import recalculate_trip_budget
 from ...services.trip_estimates import fill_reference_estimates
+from ...services.trip_privacy import sanitize_trip_plan
 from ...storage import database, trip_values
 
 router = APIRouter(prefix="/trip", tags=["旅行规划"])
+logger = getLogger(__name__)
 
 
 @router.post(
@@ -30,6 +33,7 @@ async def plan_trip(
     user: Annotated[User | None, Depends(optional_user)],
     token: SessionCookie = None,
     x_trip_request: Annotated[str | None, Header()] = None,
+    save_to_history: bool = True,
 ):
     """
     生成旅行计划
@@ -43,40 +47,23 @@ async def plan_trip(
     if user is not None:
         verify_write(x_trip_request)
     try:
-        print(f"\n{'='*60}")
-        print(f"📥 收到旅行规划请求:")
-        print(f"   城市: {request.city}")
-        print(f"   日期: {request.start_date} - {request.end_date}")
-        print(f"   天数: {request.travel_days}")
-        print(f"{'='*60}\n")
-
-        # 获取Agent实例
-        print("🔄 获取多智能体系统实例...")
-        agent = get_trip_planner_agent()
-
-        # 生成旅行计划
-        print("🚀 开始生成旅行计划...")
-        trip_plan = agent.plan_trip(request)
-        # 自由文本可能包含私人信息，只用于本次规划。
-        trip_plan.planning_request = request.model_copy(update={"free_text_input": ""})
+        trip_plan = get_trip_planner_agent().plan_trip(request)
+        trip_plan.planning_request = request
         fill_reference_estimates(trip_plan, request)
         recalculate_trip_budget(trip_plan)
-
-        print("✅ 旅行计划生成成功,准备返回响应\n")
+        trip_plan = sanitize_trip_plan(trip_plan)
 
     except TripPlanningUnavailable as error:
         raise HTTPException(status_code=503, detail="暂时无法获取该城市的景点，请核对城市名称或稍后重试") from error
-    except Exception as e:
-        print(f"❌ 生成旅行计划失败: {str(e)}")
-        import traceback
-        traceback.print_exc()
+    except Exception as error:
+        logger.error("生成旅行计划失败 (%s)", type(error).__name__)
         raise HTTPException(
             status_code=500,
             detail="生成旅行计划失败，请稍后重试"
-        ) from e
+        ) from None
 
     history_id = None
-    if user is not None and token is not None:
+    if save_to_history and user is not None and token is not None:
         with database() as connection:
             saved = connection.execute("""
                 INSERT INTO trips (user_id, city, start_date, end_date, plan_json)
@@ -108,12 +95,10 @@ async def health_check():
         return {
             "status": "healthy",
             "service": "trip-planner",
-            "agent_name": agent.agent.name,
-            "tools_count": len(agent.agent.list_tools())
+            "agent_name": "行程规划专家",
+            "tools_count": len(agent.amap_tool.get_expanded_tools()),
         }
-    except Exception as e:
-        raise HTTPException(
-            status_code=503,
-            detail=f"服务不可用: {str(e)}"
-        )
+    except Exception as error:
+        logger.warning("行程服务检查失败 (%s)", type(error).__name__)
+        raise HTTPException(status_code=503, detail="行程规划服务暂不可用") from None
 

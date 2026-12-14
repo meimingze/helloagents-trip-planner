@@ -14,38 +14,21 @@ const apiClient = axios.create({
 })
 
 // 请求拦截器
-apiClient.interceptors.request.use(
-  (config) => {
-    if (['post', 'put', 'patch', 'delete'].includes(config.method ?? '')) {
-      config.headers.set('X-Trip-Request', '1')
-    }
-    console.log('发送请求:', config.method?.toUpperCase(), config.url)
-    return config
-  },
-  (error) => {
-    console.error('请求错误:', error)
-    return Promise.reject(error)
+apiClient.interceptors.request.use((config) => {
+  if (['post', 'put', 'patch', 'delete'].includes(config.method ?? '')) {
+    config.headers.set('X-Trip-Request', '1')
   }
-)
-
-// 响应拦截器
-apiClient.interceptors.response.use(
-  (response) => {
-    console.log('收到响应:', response.status, response.config.url)
-    return response
-  },
-  (error) => {
-    console.error('响应错误:', error.response?.status, error.message)
-    return Promise.reject(error)
-  }
-)
+  return config
+})
 
 /**
  * 生成旅行计划
  */
-export async function generateTripPlan(formData: TripFormData): Promise<TripPlanResponse> {
+export async function generateTripPlan(formData: TripFormData, saveToHistory = true): Promise<TripPlanResponse> {
   try {
-    const response = await apiClient.post<TripPlanResponse>('/api/trip/plan', formData)
+    const response = await apiClient.post<TripPlanResponse>('/api/trip/plan', formData, {
+      params: { save_to_history: saveToHistory }
+    })
     return response.data
   } catch (error: unknown) {
     throw new Error(apiError(error, '生成旅行计划失败，请稍后重试'))
@@ -59,9 +42,8 @@ export async function healthCheck(): Promise<any> {
   try {
     const response = await apiClient.get('/health')
     return response.data
-  } catch (error: any) {
-    console.error('健康检查失败:', error)
-    throw new Error(error.message || '健康检查失败')
+  } catch (error: unknown) {
+    throw new Error(apiError(error, '健康检查失败'))
   }
 }
 

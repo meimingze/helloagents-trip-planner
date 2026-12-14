@@ -13,6 +13,7 @@ from ...models.schemas import Page, TripPlan, TripSummary
 from ...services.trip_budget import recalculate_trip_budget
 from ...services.trip_estimates import fill_reference_estimates, restore_missing_historical_estimate
 from ...services.trip_places import complete_lodging_and_meals, missing_recommendations
+from ...services.trip_privacy import sanitize_trip_plan
 from ...storage import PAGE_SIZE, TRIP_COLUMNS, database, page_result, trip_values
 
 auth_router = APIRouter(prefix="/auth", tags=["账户"], dependencies=[Depends(no_cache)])
@@ -89,7 +90,7 @@ def get_history_trip(trip_id: int, user: CurrentUser) -> TripPlan:
     plan = TripPlan.model_validate_json(row["plan_json"])
     if restore_missing_historical_estimate(plan):
         recalculate_trip_budget(plan)
-    return plan
+    return sanitize_trip_plan(plan)
 
 
 @history_router.post("/{trip_id}/recommendations", dependencies=[Depends(verify_write)], summary="补齐历史行程餐厅和酒店")
@@ -102,7 +103,7 @@ def complete_recommendations(trip_id: int, request: Request, user: CurrentUser) 
         raise HTTPException(404, "找不到该行程")
 
     original = row["plan_json"]
-    plan = TripPlan.model_validate_json(original)
+    plan = sanitize_trip_plan(TripPlan.model_validate_json(original))
     if not missing_recommendations(plan):
         return plan
     if plan.planning_request is None:
@@ -112,6 +113,7 @@ def complete_recommendations(trip_id: int, request: Request, user: CurrentUser) 
         raise HTTPException(503, "地图服务暂未返回具体餐厅或酒店，请稍后重试")
     fill_reference_estimates(plan, plan.planning_request)
     recalculate_trip_budget(plan)
+    plan = sanitize_trip_plan(plan)
 
     with database() as connection:
         updated = connection.execute("""
@@ -137,6 +139,7 @@ def update_history_trip(trip_id: int, plan: TripPlan, user: CurrentUser):
         plan.reference_estimates = plan.reference_estimates or previous_plan.reference_estimates
         restore_missing_historical_estimate(plan)
         recalculate_trip_budget(plan)
+        plan = sanitize_trip_plan(plan)
         connection.execute("""
             UPDATE trips SET city = ?, start_date = ?, end_date = ?, plan_json = ?
             WHERE id = ? AND user_id = ?
